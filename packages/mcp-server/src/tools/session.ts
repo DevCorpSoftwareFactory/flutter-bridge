@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SessionManager } from "../session/manager.js";
 import type { Config } from "../config.js";
-import { FlutterTool } from "../session/flutter_tool.js";
+import { listFlutterDevices } from "../session/flutter_tool.js";
 import { asBridgeError } from "../util/errors.js";
 import { errorResult, jsonResult, textResult } from "./result.js";
 
@@ -19,11 +19,12 @@ export function registerSessionTools(server: McpServer, manager: SessionManager,
     },
     async () => {
       try {
-        const session = manager.active();
-        const tool = session?.flutterTool?.running
-          ? session.flutterTool
-          : new FlutterTool({ flutterBin: config.flutterBin, appDir: config.appDir });
-        const devices = await tool.listDevices();
+        // The machine protocol is only available while a flutter run process
+        // is alive; otherwise discover devices with a one-shot flutter call.
+        const tool = manager.list().find((session) => session.flutterTool?.running)?.flutterTool;
+        const devices = tool?.running
+          ? await tool.listDevices()
+          : await listFlutterDevices({ flutterBin: config.flutterBin, appDir: config.appDir });
         return jsonResult(devices, `${devices.length} device(s) available`);
       } catch (err) {
         const e = asBridgeError(err);
@@ -51,13 +52,14 @@ export function registerSessionTools(server: McpServer, manager: SessionManager,
             sessionId: existing.id,
           });
         }
-        const session = manager.create();
-        if (deviceId || appDir) {
-          const override = manager as unknown as { config: Config };
-          if (deviceId) override.config.deviceId = deviceId;
-          if (appDir) override.config.appDir = appDir;
+        const session = manager.create({ ...(deviceId ? { deviceId } : {}), ...(appDir ? { appDir } : {}) });
+        try {
+          await session.launch();
+        } catch (err) {
+          // A failed launch must not leave a phantom session as the default.
+          await manager.remove(session.id).catch(() => undefined);
+          throw err;
         }
-        await session.launch();
         const status = await session.status();
         return textResult(
           `App launched and connected (session ${session.id}). VM service: ${status.vmServiceUri ?? "connected"}`,
@@ -85,8 +87,14 @@ export function registerSessionTools(server: McpServer, manager: SessionManager,
     },
     async ({ vmServiceUri }) => {
       try {
-        const session = manager.create(vmServiceUri ?? config.vmServiceUri);
-        await session.attach(vmServiceUri);
+        const uri = vmServiceUri ?? config.vmServiceUri;
+        const session = manager.create(uri ? { vmServiceUri: uri } : {});
+        try {
+          await session.attach(vmServiceUri);
+        } catch (err) {
+          await manager.remove(session.id).catch(() => undefined);
+          throw err;
+        }
         const status = await session.status();
         return textResult(`Attached (session ${session.id})`, status);
       } catch (err) {

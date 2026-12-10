@@ -5,8 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import { loadConfig } from "../../src/config.js";
-import { LogStore } from "../../src/logs/store.js";
-import { ResourceStore } from "../../src/resources/store.js";
 import { Redactor } from "../../src/security/redactor.js";
 import { SessionManager } from "../../src/session/manager.js";
 import { createServer } from "../../src/tools/index.js";
@@ -58,12 +56,7 @@ describe("MCP server tools over a fake VM service", () => {
       BRIDGE_RESOURCE_DIR: path.join(tmpDir, "resources"),
       BRIDGE_ALLOW_STATE_WRITE: "true",
     });
-    const manager = new SessionManager(
-      config,
-      new LogStore(config.logBufferSize),
-      new ResourceStore(config.resourceDir),
-      new Redactor(config.redactPatterns),
-    );
+    const manager = new SessionManager(config, new Redactor(config.redactPatterns));
     const server = createServer(manager, config);
     const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
     client = new Client({ name: "test-client", version: "0.0.1" });

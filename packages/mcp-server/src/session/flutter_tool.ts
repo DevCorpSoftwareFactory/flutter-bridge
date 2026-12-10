@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { errorMessage } from "../util/errors.js";
 import { spawnCommand } from "../util/spawn.js";
@@ -99,6 +99,10 @@ export class FlutterTool extends EventEmitter {
       const timer = setTimeout(() => reject(new Error(`flutter run did not start within ${timeoutMs}ms`)), timeoutMs);
       this.daemonReady = { resolve, reject, timer };
     });
+    // start() may throw before awaiting `ready` (a failed process rejects it
+    // through failAll); keep that rejection from surfacing as unhandled while
+    // still rejecting the await below.
+    void ready.catch(() => undefined);
 
     this.proc.on("error", (err) => this.failAll(err));
     this.proc.on("exit", (code) => {
@@ -326,30 +330,27 @@ export class FlutterTool extends EventEmitter {
   async stop(): Promise<void> {
     const proc = this.proc;
     if (!proc) return;
-    this.proc = undefined;
     const exited = new Promise<void>((resolve) => {
       if (proc.exitCode !== null) resolve();
       else proc.once("exit", () => resolve());
     });
+    // Ask the app to stop while the process is still alive: send() needs the
+    // stdin stream, and clearing this.proc first made the graceful path throw
+    // and always fall back to taskkill.
     try {
-      await this.send("app.stop", { appId: this.appId });
+      if (proc.stdin && !proc.stdin.destroyed) await this.send("app.stop", { appId: this.appId }, 3000);
     } catch {
       // process may be gone already
     }
-    const graceful = await Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 3000))]);
+    const graceful = await Promise.race([
+      exited.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000)),
+    ]);
     if (!graceful && proc.exitCode === null) {
-      proc.kill();
-      if (process.platform === "win32" && proc.pid) {
-        // flutter on Windows is a batch launcher: kill the whole tree
-        try {
-          const { execFileSync } = await import("node:child_process");
-          execFileSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
-        } catch {
-          // already dead
-        }
-      }
-      await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 3000))]);
+      killProcessTree(proc);
+      await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 3000))]);
     }
+    this.proc = undefined;
   }
 
   async quit(): Promise<void> {
@@ -368,4 +369,130 @@ export class FlutterTool extends EventEmitter {
 
 export function describeSpawnError(err: unknown): string {
   return errorMessage(err);
+}
+
+/** Kills a flutter launcher and, on Windows, the whole process tree. */
+function killProcessTree(proc: ChildProcess): void {
+  try {
+    proc.kill();
+  } catch {
+    // already gone
+  }
+  if (process.platform === "win32" && proc.pid) {
+    try {
+      execFileSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
+    } catch {
+      // already dead
+    }
+  }
+}
+
+export interface DiscoverDevicesOptions {
+  flutterBin: string;
+  appDir?: string;
+  timeoutMs?: number;
+}
+
+/**
+ * One-shot device discovery for when no `flutter run --machine` process is
+ * alive. Flutter 3.47.4 answers `flutter devices --machine` with a JSON array
+ * (name, id, targetPlatform, emulator, sdk, capabilities…); the plain-text
+ * `flutter devices` output is parsed as a fallback for older or partial SDKs.
+ */
+export async function listFlutterDevices(opts: DiscoverDevicesOptions): Promise<Array<Record<string, unknown>>> {
+  let machineError: unknown;
+  try {
+    const output = await runFlutterOnce(opts, ["devices", "--machine"]);
+    return parseMachineDevices(output);
+  } catch (err) {
+    machineError = err;
+  }
+  try {
+    const output = await runFlutterOnce(opts, ["devices"]);
+    return parseTextDevices(output);
+  } catch (err) {
+    const fallback = errorMessage(err);
+    const machine = errorMessage(machineError);
+    throw new Error(
+      `could not list flutter devices: ${fallback}${machine !== fallback ? ` (machine mode failed: ${machine})` : ""}`,
+    );
+  }
+}
+
+function runFlutterOnce(opts: DiscoverDevicesOptions, args: string[]): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? 30000;
+  return new Promise((resolve, reject) => {
+    const cmd = spawnCommand(opts.flutterBin, args);
+    const proc = spawn(cmd.command, cmd.args, {
+      cwd: opts.appDir,
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const timer = setTimeout(() => {
+      finish(() => {
+        killProcessTree(proc);
+        reject(new Error(`flutter ${args.join(" ")} timed out after ${timeoutMs}ms`));
+      });
+    }, timeoutMs);
+    proc.stdout?.on("data", (d: Buffer) => {
+      stdout += d.toString();
+    });
+    proc.stderr?.on("data", (d: Buffer) => {
+      stderr += d.toString();
+    });
+    proc.on("error", (err) => finish(() => reject(err)));
+    proc.on("exit", (code) => {
+      finish(() => {
+        if (code !== 0) {
+          reject(new Error(`flutter ${args.join(" ")} exited with code ${code}: ${stderr.trim() || stdout.trim()}`));
+          return;
+        }
+        resolve(stdout.trim() ? stdout : stderr);
+      });
+    });
+  });
+}
+
+function parseMachineDevices(output: string): Array<Record<string, unknown>> {
+  const start = output.indexOf("[");
+  const end = output.lastIndexOf("]");
+  if (start < 0 || end <= start) throw new Error("flutter devices --machine did not return a JSON array");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(output.slice(start, end + 1));
+  } catch (err) {
+    throw new Error(`flutter devices --machine returned invalid JSON: ${errorMessage(err)}`);
+  }
+  if (!Array.isArray(parsed)) throw new Error("flutter devices --machine did not return a JSON array");
+  return parsed.filter((item): item is Record<string, unknown> => item !== null && typeof item === "object" && !Array.isArray(item));
+}
+
+function parseTextDevices(output: string): Array<Record<string, unknown>> {
+  const devices: Array<Record<string, unknown>> = [];
+  for (const raw of output.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line.includes("•")) continue;
+    const parts = line.split("•").map((part) => part.trim());
+    const [label, id, targetPlatform, sdk] = parts;
+    if (parts.length < 3 || !id) continue;
+    const match = /^(.*?)\s+\(([^()]*)\)$/.exec(label ?? "");
+    devices.push({
+      name: match?.[1] ?? label ?? id,
+      ...(match?.[2] ? { type: match[2] } : {}),
+      id,
+      targetPlatform: targetPlatform ?? "",
+      ...(sdk ? { sdk } : {}),
+    });
+  }
+  if (devices.length === 0 && /\bNo devices\b/i.test(output)) return [];
+  if (devices.length === 0) throw new Error("flutter devices did not list any parseable device");
+  return devices;
 }

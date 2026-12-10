@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { VmClient } from "../../src/vm/client.js";
 import { baseVmHandler, FakeVmService, NO_RESPONSE } from "../helpers/fake_vm.js";
 
@@ -48,6 +48,29 @@ describe("VmClient", () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(events).toHaveLength(1);
     expect((events[0]?.["logRecord"] as Record<string, unknown>)["message"]).toBe("hello");
+  });
+
+  it("reconnects automatically after an unexpected close and restores streams", async () => {
+    fake = new FakeVmService(baseVmHandler());
+    const uri = await fake.start();
+    const vmClient = new VmClient(uri, { maxConnectAttempts: 2, maxReconnectAttempts: 5 });
+    client = vmClient;
+    await vmClient.connect();
+    const connected = vi.fn();
+    vmClient.on("connected", connected);
+    await vmClient.listen("Logging");
+
+    const disconnected = new Promise<void>((resolve) => vmClient.once("disconnected", resolve));
+    fake.dropConnections();
+    await disconnected;
+
+    // call() while disconnected waits for the background reconnect instead of
+    // failing or creating a new client.
+    const vm = await vmClient.call<Record<string, unknown>>("getVM", {});
+    expect(vm["type"]).toBe("VM");
+    expect(vmClient.isConnected()).toBe(true);
+    expect(connected).toHaveBeenCalledTimes(1);
+    expect(fake.calls.filter((c) => c.method === "streamListen" && c.params["streamId"] === "Logging").length).toBe(2);
   });
 
   it("resubscribes to streams after reconnecting", async () => {

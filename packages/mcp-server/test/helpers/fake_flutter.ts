@@ -2,7 +2,58 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const MACHINE_SCRIPT = `
+export interface FakeFlutterOptions {
+  /** Output mode for `flutter devices` (machine JSON or plain text). */
+  devices?: "machine" | "text";
+  /** Make `flutter run` exit immediately without providing a VM service URI. */
+  failRun?: boolean;
+}
+
+const DEVICE_JSON = JSON.stringify(
+  [
+    {
+      name: "Windows",
+      id: "windows",
+      isSupported: true,
+      targetPlatform: "windows-x64",
+      emulator: false,
+      sdk: "Microsoft Windows",
+    },
+    {
+      name: "Chrome",
+      id: "chrome",
+      isSupported: true,
+      targetPlatform: "web-javascript",
+      emulator: false,
+      sdk: "Google Chrome",
+    },
+  ],
+  null,
+  2,
+);
+
+const DEVICE_TEXT = `Found 2 connected devices:
+  Windows (desktop) • windows            • windows-x64    • Microsoft Windows
+  Chrome (web)      • chrome             • web-javascript • Google Chrome
+`;
+
+function machineScript(options: FakeFlutterOptions): string {
+  const devicesMode = options.devices ?? "machine";
+  const failRun = options.failRun === true;
+  return `
+const devicesJson = ${JSON.stringify(DEVICE_JSON)};
+const devicesText = ${JSON.stringify(DEVICE_TEXT)};
+
+if (process.argv.includes("devices")) {
+  const machine = process.argv.includes("--machine");
+  process.stdout.write(${JSON.stringify(devicesMode)} === "text" || !machine ? devicesText : devicesJson + "\\n");
+  process.exit(0);
+}
+if (${failRun ? "true" : "false"}) {
+  process.stderr.write("fake flutter run failed to start\\n");
+  process.exit(1);
+}
+
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 send([{ event: "daemon.connected", params: { version: "0.6.0", daemonProtocolVersion: "0.6.0" } }]);
 send([{ event: "app.start", params: { appId: "app-1", deviceId: "windows", directory: process.cwd(), launchMode: "run" } }]);
@@ -22,6 +73,9 @@ process.stdin.on("data", (chunk) => {
     if (!line.trim()) continue;
     const commands = JSON.parse(line);
     for (const cmd of commands) {
+      if (process.env.FAKE_FLUTTER_LOG) {
+        require("node:fs").appendFileSync(process.env.FAKE_FLUTTER_LOG, cmd.method + "\\n");
+      }
       if (cmd.method === "app.restart") {
         send([{ id: cmd.id, result: { code: 0, message: "ok", hotReload: !cmd.params.fullRestart } }]);
       } else if (cmd.method === "app.stop") {
@@ -40,6 +94,7 @@ process.stdin.on("data", (chunk) => {
   }
 });
 `;
+}
 
 /**
  * A fake `flutter` executable that speaks the machine protocol. On Windows it
@@ -49,16 +104,17 @@ process.stdin.on("data", (chunk) => {
 export class FakeFlutterBin {
   readonly dir = fs.mkdtempSync(path.join(os.tmpdir(), "fake-flutter-"));
 
-  async create(): Promise<string> {
+  async create(options: FakeFlutterOptions = {}): Promise<string> {
     const script = path.join(this.dir, "fake_flutter.js");
-    fs.writeFileSync(script, MACHINE_SCRIPT);
+    const source = machineScript(options);
+    fs.writeFileSync(script, source);
     if (process.platform === "win32") {
       const cmd = path.join(this.dir, "flutter.cmd");
       fs.writeFileSync(cmd, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
       return cmd;
     }
     const sh = path.join(this.dir, "flutter");
-    fs.writeFileSync(sh, `#!/usr/bin/env node\n${MACHINE_SCRIPT}`);
+    fs.writeFileSync(sh, `#!/usr/bin/env node\n${source}`);
     fs.chmodSync(sh, 0o755);
     return sh;
   }

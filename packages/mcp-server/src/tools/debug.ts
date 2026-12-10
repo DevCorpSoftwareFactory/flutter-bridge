@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SessionManager } from "../session/manager.js";
 import type { Config } from "../config.js";
-import { asBridgeError } from "../util/errors.js";
+import { asBridgeError, BridgeError } from "../util/errors.js";
 import { errorResult, jsonResult, textResult } from "./result.js";
 
 const sessionId = z.string().optional().describe("Target session id (defaults to the most recently active session)");
@@ -276,26 +276,70 @@ export function registerDebugTools(server: McpServer, manager: SessionManager, c
   );
 }
 
+interface ClassListEntry extends Record<string, unknown> {
+  id?: unknown;
+  name?: unknown;
+  library?: { uri?: unknown };
+  isSystem?: unknown;
+}
+
+function isSystemClass(entry: ClassListEntry): boolean {
+  if (entry["isSystem"] === true) return true;
+  const uri = String(entry.library?.uri ?? "");
+  return uri.startsWith("dart:");
+}
+
+/**
+ * Resolves a class name through getClassList. This deliberately never uses
+ * the VM `evaluate` RPC: class lookup must work even when BRIDGE_ALLOW_EVAL
+ * is false.
+ */
 async function resolveClassId(
   vm: { call: (m: string, p: Record<string, unknown>) => Promise<unknown> },
   isolateId: string,
   className: string,
 ): Promise<string> {
-  const isolate = (await vm.call("getIsolate", { isolateId })) as Record<string, unknown>;
-  const libraries = (isolate["libraries"] as Array<Record<string, unknown>> | undefined) ?? [];
-  for (const lib of libraries) {
-    const libId = String(lib["id"]);
-    try {
-      const res = (await vm.call("evaluate", {
-        isolateId,
-        targetId: libId,
-        expression: className,
-      })) as Record<string, unknown>;
-      const classRef = res["class"] as Record<string, unknown> | undefined;
-      if (classRef && typeof classRef["id"] === "string") return classRef["id"];
-    } catch {
-      continue;
+  const res = (await vm.call("getClassList", { isolateId })) as { classes?: ClassListEntry[] };
+  const classes = res.classes ?? [];
+  const matches = classes.filter((entry) => String(entry["name"] ?? "") === className);
+  if (matches.length === 0) {
+    const needle = className.toLowerCase();
+    const threshold = Math.max(3, Math.floor(className.length / 2));
+    const candidates = [...new Set(classes.map((entry) => String(entry["name"] ?? "")))]
+      .map((name) => ({ name, distance: editDistance(needle, name.toLowerCase()) }))
+      .filter((entry) => entry.name.length > 0 && entry.distance <= threshold)
+      .sort((a, b) => a.distance - b.distance || a.name.localeCompare(b.name))
+      .slice(0, 10)
+      .map((entry) => entry.name);
+    throw new BridgeError(
+      "NOT_FOUND",
+      `class '${className}' not found${candidates.length > 0 ? `; closest candidates: ${candidates.join(", ")}` : ""}`,
+      { candidates },
+    );
+  }
+  // A same-named class may exist in dart:core/dart:ui; prefer user code.
+  const chosen = matches.find((entry) => !isSystemClass(entry)) ?? matches[0]!;
+  const id = chosen["id"];
+  if (typeof id !== "string") {
+    throw new BridgeError("NOT_FOUND", `class '${className}' has no object id in getClassList`);
+  }
+  return id;
+}
+
+function editDistance(a: string, b: string): number {
+  const previous: number[] = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let diagonal = previous[0]!;
+    previous[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const above = previous[j]!;
+      previous[j] = Math.min(
+        previous[j]! + 1,
+        previous[j - 1]! + 1,
+        diagonal + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+      diagonal = above;
     }
   }
-  throw new Error(`class '${className}' not found in any library`);
+  return previous[b.length]!;
 }

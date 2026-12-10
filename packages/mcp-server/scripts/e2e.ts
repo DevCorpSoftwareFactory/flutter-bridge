@@ -10,8 +10,6 @@ import assert from "node:assert";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../src/config.js";
-import { LogStore } from "../src/logs/store.js";
-import { ResourceStore } from "../src/resources/store.js";
 import { Redactor } from "../src/security/redactor.js";
 import { FlutterSession } from "../src/session/session.js";
 
@@ -24,10 +22,8 @@ async function main(): Promise<void> {
     APP_DIR: demoDir,
     DEVICE_ID: process.env.DEVICE_ID ?? "windows",
   });
-  const logs = new LogStore(config.logBufferSize);
-  const resources = new ResourceStore(config.resourceDir);
   const redactor = new Redactor(config.redactPatterns);
-  const session = new FlutterSession("e2e", { config, logs, resources, redactor });
+  const session = new FlutterSession("e2e", { config, redactor });
 
   const step = (name: string) => console.log(`\n▶ ${name}`);
   try {
@@ -113,7 +109,7 @@ async function main(): Promise<void> {
     console.log(`  png: ${bytes.length} bytes, ${String(shot["width"])}x${String(shot["height"])}`);
     assert(bytes.length > 100, "screenshot should have content");
     assert.equal(bytes.subarray(0, 4).toString("hex"), "89504e47", "PNG signature");
-    const saved = resources.save("e2e-screen.png", bytes);
+    const saved = session.resources.save("e2e-screen.png", bytes);
     console.log(`  saved: ${saved.path}`);
 
     step("run the YAML flow from assets");
@@ -133,7 +129,7 @@ async function main(): Promise<void> {
     console.log(`  reload: ${JSON.stringify(reload).slice(0, 120)}`);
 
     step("logs");
-    const recent = logs.query({ limit: 5 });
+    const recent = session.logs.query({ limit: 5 });
     console.log(`  ${recent.entries.length} recent log entries`);
     for (const entry of recent.entries) console.log(`    [${entry.level}] ${entry.tag}: ${entry.message.slice(0, 80)}`);
 
@@ -141,7 +137,7 @@ async function main(): Promise<void> {
   } catch (err) {
     console.error("\nE2E FAILED:", err);
     console.error("\nRecent flutter output:\n" + (session.flutterTool?.recentOutput(60).join("\n") ?? "(none)"));
-    console.error("\nRecent app logs:\n" + logs.query({ limit: 40 }).entries.map((e) => `[${e.level}] ${e.tag}: ${e.message}`).join("\n"));
+    console.error("\nRecent app logs:\n" + session.logs.query({ limit: 40 }).entries.map((e) => `[${e.level}] ${e.tag}: ${e.message}`).join("\n"));
     process.exitCode = 1;
   } finally {
     await session.dispose();

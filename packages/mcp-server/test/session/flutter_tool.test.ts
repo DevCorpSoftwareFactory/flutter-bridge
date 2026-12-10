@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { FlutterTool } from "../../src/session/flutter_tool.js";
+import { FlutterTool, listFlutterDevices } from "../../src/session/flutter_tool.js";
 import { FakeFlutterBin } from "../helpers/fake_flutter.js";
 
 let tool: FlutterTool | undefined;
@@ -48,5 +51,42 @@ describe("FlutterTool machine protocol", () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(tool.running).toBe(false);
     tool = undefined;
+  });
+
+  it("sends app.stop while the process is alive before killing it", async () => {
+    const bin = await new FakeFlutterBin().create();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fake-flutter-log-"));
+    const logFile = path.join(dir, "commands.log");
+    const previous = process.env.FAKE_FLUTTER_LOG;
+    process.env.FAKE_FLUTTER_LOG = logFile;
+    try {
+      tool = new FlutterTool({ flutterBin: bin, appDir: process.cwd() });
+      await tool.start(15000);
+      await tool.stop();
+      expect(fs.existsSync(logFile)).toBe(true);
+      expect(fs.readFileSync(logFile, "utf8")).toContain("app.stop");
+    } finally {
+      if (previous === undefined) delete process.env.FAKE_FLUTTER_LOG;
+      else process.env.FAKE_FLUTTER_LOG = previous;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("one-shot device discovery", () => {
+  it("parses `flutter devices --machine` when no flutter process is running", async () => {
+    const bin = await new FakeFlutterBin().create();
+    const devices = await listFlutterDevices({ flutterBin: bin, appDir: process.cwd(), timeoutMs: 15000 });
+    expect(devices.map((d) => d["id"])).toEqual(["windows", "chrome"]);
+    expect(devices[0]?.["targetPlatform"]).toBe("windows-x64");
+  });
+
+  it("falls back to parsing the plain `flutter devices` output", async () => {
+    const bin = await new FakeFlutterBin().create({ devices: "text" });
+    const devices = await listFlutterDevices({ flutterBin: bin, appDir: process.cwd(), timeoutMs: 15000 });
+    expect(devices).toEqual([
+      { name: "Windows", type: "desktop", id: "windows", targetPlatform: "windows-x64", sdk: "Microsoft Windows" },
+      { name: "Chrome", type: "web", id: "chrome", targetPlatform: "web-javascript", sdk: "Google Chrome" },
+    ]);
   });
 });

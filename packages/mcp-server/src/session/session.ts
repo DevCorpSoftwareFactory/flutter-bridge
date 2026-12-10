@@ -14,25 +14,51 @@ import { BridgeError } from "../util/errors.js";
 
 export interface SessionDeps {
   config: Config;
-  logs: LogStore;
-  resources: ResourceStore;
   redactor: Redactor;
+  /** Overrides the 10 minute inspector group TTL (tests use a small value). */
+  groupTtlMs?: number;
+}
+
+export interface SessionOptions {
+  vmServiceUri?: string;
+  appDir?: string;
+  deviceId?: string;
 }
 
 export interface SessionStatus {
   sessionId: string;
   connected: boolean;
   vmServiceUri?: string;
+  wsServiceUri?: string;
   devtoolsUri?: string;
   flutterProcess: boolean;
   isolates: Array<{ id: string; name: string }>;
   bridge?: { protocol: string; bridge: string; capabilities: string[] };
   appDir: string;
+  deviceId?: string;
+}
+
+const GROUP_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Normalizes a VM service URI to its HTTP form. Launch/attach inputs may be
+ * either the HTTP base (`http://host:port/token=/`) or the WebSocket endpoint
+ * (`ws://host:port/token=/ws`); the DevTools URL and the status output must
+ * report the HTTP form.
+ */
+export function httpServiceUri(uri: string): string {
+  const url = new URL(uri);
+  url.protocol = url.protocol === "wss:" || url.protocol === "https:" ? "https:" : "http:";
+  let pathname = url.pathname;
+  if (pathname.endsWith("/ws")) pathname = pathname.slice(0, -2);
+  if (pathname.length === 0) pathname = "/";
+  url.pathname = pathname;
+  return url.toString();
 }
 
 function websocketUri(httpUri: string): string {
   if (/^wss?:\/\//i.test(httpUri)) return httpUri;
-  const url = new URL(httpUri);
+  const url = new URL(httpServiceUri(httpUri));
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   if (!url.pathname.endsWith("/")) url.pathname = `${url.pathname}/`;
   if (!url.pathname.endsWith("/ws")) url.pathname = `${url.pathname}ws`.replace(/\/{2,}/g, "/");
@@ -45,6 +71,10 @@ function websocketUri(httpUri: string): string {
  */
 export class FlutterSession extends EventEmitter {
   readonly id: string;
+  readonly appDir: string;
+  readonly deviceId?: string;
+  readonly logs: LogStore;
+  readonly resources: ResourceStore;
   private vm?: VmClient;
   private tool?: FlutterTool;
   private inspectorClient?: InspectorClient;
@@ -53,26 +83,28 @@ export class FlutterSession extends EventEmitter {
   private readonly objects = new ObjectTracker();
   private readonly deps: SessionDeps;
   private groupCounter = 0;
+  private readonly groups = new Map<string, number>();
+  private readonly groupTtlMs: number;
   private readonly existingVmUri?: string;
   private connectedUri?: string;
+  private wsUri?: string;
 
-  constructor(id: string, deps: SessionDeps, existingVmUri?: string) {
+  constructor(id: string, deps: SessionDeps, options: SessionOptions = {}) {
     super();
     this.id = id;
     this.deps = deps;
-    this.existingVmUri = existingVmUri;
+    this.appDir = path.resolve(options.appDir ?? deps.config.appDir);
+    this.deviceId = options.deviceId ?? deps.config.deviceId;
+    this.existingVmUri = options.vmServiceUri ?? deps.config.vmServiceUri;
+    this.groupTtlMs = deps.groupTtlMs ?? GROUP_TTL_MS;
+    this.logs = new LogStore(deps.config.logBufferSize);
+    // Each session gets its own resource directory so one session never lists
+    // (or overwrites) another session's artifacts.
+    this.resources = new ResourceStore(path.join(deps.config.resourceDir, id));
   }
 
   get config(): Config {
     return this.deps.config;
-  }
-
-  get logs(): LogStore {
-    return this.deps.logs;
-  }
-
-  get resources(): ResourceStore {
-    return this.deps.resources;
   }
 
   get redactor(): Redactor {
@@ -80,24 +112,57 @@ export class FlutterSession extends EventEmitter {
   }
 
   nextGroup(prefix = "group"): string {
-    return `${prefix}_${++this.groupCounter}`;
+    const group = `${prefix}_${++this.groupCounter}`;
+    this.groups.set(group, Date.now());
+    void this.disposeExpiredGroups().catch(() => {
+      // Inspector disposal is best effort: a hot restart may drop the groups.
+    });
+    return group;
+  }
+
+  /**
+   * Inspector groups are allocated per tool call and are only released by the
+   * framework when asked. Groups older than the TTL are disposed through
+   * ext.flutter.inspector.disposeId (arg0 = id, arg1 = group).
+   */
+  private async disposeExpiredGroups(): Promise<void> {
+    const now = Date.now();
+    for (const [group, createdAt] of [...this.groups]) {
+      if (now - createdAt < this.groupTtlMs) continue;
+      this.groups.delete(group);
+      const ids = this.objects.idsOf(group);
+      if (this.inspectorClient && this.vm?.isConnected()) {
+        for (const id of ids) {
+          try {
+            await this.inspectorClient.disposeId(id, group);
+          } catch {
+            // the group may already be gone after a hot restart
+          }
+        }
+      }
+      this.objects.forget(group);
+    }
   }
 
   async launch(): Promise<void> {
     if (this.tool?.running) throw new BridgeError("CONFLICT", "a flutter process is already running in this session");
     const tool = new FlutterTool({
       flutterBin: this.deps.config.flutterBin,
-      appDir: this.deps.config.appDir,
-      deviceId: this.deps.config.deviceId,
+      appDir: this.appDir,
+      deviceId: this.deviceId,
       mode: "debug",
     });
     this.tool = tool;
     tool.on("log", (line: string) => {
-      this.deps.logs.add({ level: "info", tag: "flutter", message: this.deps.redactor.redactText(line) });
+      this.logs.add({
+        level: "info",
+        tag: "flutter",
+        message: this.deps.redactor.redactText(line),
+      });
     });
     tool.on("exit", () => this.emit("flutterExit"));
     const { vmServiceUri } = await tool.start(this.deps.config.launchTimeoutMs);
-    await this.connect(tool.getWsUri() ?? vmServiceUri);
+    await this.connect(tool.getVmServiceUri() ?? vmServiceUri);
   }
 
   async attach(vmServiceUri?: string): Promise<void> {
@@ -106,13 +171,18 @@ export class FlutterSession extends EventEmitter {
     await this.connect(uri);
   }
 
-  async connect(httpUri: string): Promise<void> {
+  async connect(uri: string): Promise<void> {
     if (this.vm?.isConnected()) return;
+    const httpUri = httpServiceUri(uri);
     const wsUri = websocketUri(httpUri);
     const vm = new VmClient(wsUri, { callTimeoutMs: this.deps.config.callTimeoutMs });
+    vm.on("connected", () => this.emit("connected", this.connectedUri ?? httpUri));
+    vm.on("disconnected", () => this.emit("disconnected"));
+    vm.on("reconnectFailed", () => this.emit("reconnectFailed"));
     await vm.connect();
     this.vm = vm;
     this.connectedUri = httpUri;
+    this.wsUri = wsUri;
     this.inspectorClient = new InspectorClient(vm, this.objects, () => this.isolateId());
     this.bridgeClient = new BridgeClient(vm, () => this.isolateId());
     this.flowRunner = new FlowRunner(this.bridgeClient);
@@ -120,8 +190,6 @@ export class FlutterSession extends EventEmitter {
     await vm.listen("Extension");
     vm.on("stream:Logging", (event: Record<string, unknown>) => this.onLoggingEvent(event));
     vm.on("stream:Extension", (event: Record<string, unknown>) => this.onExtensionEvent(event));
-    vm.on("disconnected", () => this.emit("disconnected"));
-    this.emit("connected", httpUri);
   }
 
   private onLoggingEvent(event: Record<string, unknown>): void {
@@ -131,7 +199,7 @@ export class FlutterSession extends EventEmitter {
     const level = (["trace", "debug", "info", "warning", "error", "fatal"].includes(levelName)
       ? levelName === "warning" ? "warn" : levelName
       : "info") as "trace" | "debug" | "info" | "warn" | "error" | "fatal";
-    this.deps.logs.add({
+    this.logs.add({
       level,
       tag: String(logRecord["loggerName"] ?? "dart"),
       message: this.deps.redactor.redactText(String(logRecord["message"] ?? "")),
@@ -147,7 +215,7 @@ export class FlutterSession extends EventEmitter {
     this.emit("bridgeEvent", this.deps.redactor.redactValue(data));
     if (data["type"] === "log") {
       const payload = (data["payload"] ?? {}) as Record<string, unknown>;
-      this.deps.logs.add({
+      this.logs.add({
         level: (payload["level"] as "trace" | "debug" | "info" | "warn" | "error" | "fatal" | undefined) ?? "info",
         tag: String(payload["tag"] ?? "app"),
         message: this.deps.redactor.redactText(String(payload["message"] ?? "")),
@@ -205,7 +273,9 @@ export class FlutterSession extends EventEmitter {
     if (this.tool?.getDevtoolsUri()) return this.tool.getDevtoolsUri();
     const uri = this.connectedUri ?? this.existingVmUri ?? this.deps.config.vmServiceUri;
     if (!uri) return undefined;
-    return `https://devtools.flutter.dev/?uri=${encodeURIComponent(uri)}`;
+    // The DevTools `uri` parameter expects the HTTP VM service URI; a ws://
+    // input would produce a malformed DevTools URL.
+    return `https://devtools.flutter.dev/?uri=${encodeURIComponent(httpServiceUri(uri))}`;
   }
 
   async status(): Promise<SessionStatus> {
@@ -231,21 +301,26 @@ export class FlutterSession extends EventEmitter {
       sessionId: this.id,
       connected,
       ...(this.connectedUri ? { vmServiceUri: this.connectedUri } : {}),
+      ...(this.wsUri ? { wsServiceUri: this.wsUri } : {}),
       devtoolsUri: await this.devtoolsUri(),
       flutterProcess: this.tool?.running ?? false,
       isolates,
       ...(bridge ? { bridge } : {}),
-      appDir: this.deps.config.appDir,
+      appDir: this.appDir,
+      ...(this.deviceId ? { deviceId: this.deviceId } : {}),
     };
   }
 
   async dispose(): Promise<void> {
     if (this.vm) {
-      try {
-        await this.objects.dispose(this.vm, await this.isolateId(), "default");
-      } catch {
-        // best effort
+      for (const group of new Set([...this.objects.groups(), ...this.groups.keys(), "default"])) {
+        try {
+          await this.objects.dispose(this.vm, await this.isolateId(), group);
+        } catch {
+          // best effort
+        }
       }
+      this.groups.clear();
       await this.vm.close();
     }
     if (this.tool) await this.tool.quit();
@@ -253,7 +328,7 @@ export class FlutterSession extends EventEmitter {
   }
 
   describe(): string {
-    return `session ${this.id} (${this.existingVmUri ?? "not connected"})${this.tool ? ` via ${this.tool.describe()}` : ""}`;
+    return `session ${this.id} (${this.connectedUri ?? this.existingVmUri ?? "not connected"})${this.tool ? ` via ${this.tool.describe()}` : ""}`;
   }
 }
 

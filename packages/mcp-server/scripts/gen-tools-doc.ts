@@ -10,8 +10,6 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { loadConfig } from "../src/config.js";
-import { LogStore } from "../src/logs/store.js";
-import { ResourceStore } from "../src/resources/store.js";
 import { Redactor } from "../src/security/redactor.js";
 import { SessionManager } from "../src/session/manager.js";
 import { createServer } from "../src/tools/index.js";
@@ -20,12 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const outputPath = path.resolve(here, "../../../docs/TOOLS.md");
 
 const config = loadConfig();
-const manager = new SessionManager(
-  config,
-  new LogStore(config.logBufferSize),
-  new ResourceStore(config.resourceDir),
-  new Redactor(config.redactPatterns),
-);
+const manager = new SessionManager(config, new Redactor(config.redactPatterns));
 const server = createServer(manager, config);
 const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
 const client = new Client({ name: "doc-generator", version: "0.0.1" });

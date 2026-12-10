@@ -120,13 +120,17 @@ export function registerDartIoTools(server: McpServer, manager: SessionManager):
 }
 
 export function registerToolchainTools(server: McpServer, manager: SessionManager, config: Config): void {
-  const runFlutter = async (args: string[], timeoutMs = 240000): Promise<{ code: number | null; output: string }> => {
+  const runFlutter = async (
+    args: string[],
+    timeoutMs = 240000,
+    appDir = config.appDir,
+  ): Promise<{ code: number | null; output: string }> => {
     const { spawn } = await import("node:child_process");
     const { spawnCommand } = await import("../util/spawn.js");
     const cmd = spawnCommand(config.flutterBin, args);
     return new Promise((resolve, reject) => {
       const proc = spawn(cmd.command, cmd.args, {
-        cwd: config.appDir,
+        cwd: appDir,
         windowsHide: true,
       });
       let output = "";
@@ -218,9 +222,13 @@ export function registerToolchainTools(server: McpServer, manager: SessionManage
     },
     async ({ target, sessionId }) => {
       try {
-        const { code, output } = await runFlutter(["build", target ?? "windows", "--analyze-size", "--debug"]);
-        const session = manager.get(sessionId);
-        const saved = session.resources.save(`app-size-${target ?? "windows"}.txt`, output);
+        const session = sessionId ? manager.get(sessionId) : undefined;
+        const { code, output } = await runFlutter(
+          ["build", target ?? "windows", "--analyze-size", "--debug"],
+          240000,
+          session?.appDir,
+        );
+        const saved = (session ?? manager.get()).resources.save(`app-size-${target ?? "windows"}.txt`, output);
         return textResult(
           code === 0 ? `Size analysis saved: ${saved.path}` : `build exited with ${code}; output saved: ${saved.path}`,
           output.slice(-4000),

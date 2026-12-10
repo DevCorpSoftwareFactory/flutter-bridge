@@ -40,6 +40,11 @@ export class ObjectTracker {
     return [...this.refs.keys()];
   }
 
+  /** Drops a group's references without issuing any VM call. */
+  forget(group: string): void {
+    this.refs.delete(group);
+  }
+
   /**
    * Releases a group. Inspector ids are disposed through the inspector
    * extension (the VM itself keeps the object while the group is alive);
@@ -54,8 +59,8 @@ export class ObjectTracker {
         try {
           await vm.call("ext.flutter.inspector.disposeId", {
             isolateId,
-            objectId: id,
-            objectGroup: group,
+            arg0: id,
+            arg1: group,
           });
           disposed++;
         } catch {

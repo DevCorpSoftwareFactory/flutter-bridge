@@ -1,8 +1,6 @@
 import type { Config } from "../config.js";
-import type { LogStore } from "../logs/store.js";
-import type { ResourceStore } from "../resources/store.js";
 import type { Redactor } from "../security/redactor.js";
-import { FlutterSession } from "./session.js";
+import { FlutterSession, type SessionOptions } from "./session.js";
 import { BridgeError } from "../util/errors.js";
 
 /**
@@ -16,18 +14,12 @@ export class SessionManager {
 
   constructor(
     private readonly config: Config,
-    private readonly logs: LogStore,
-    private readonly resources: ResourceStore,
     private readonly redactor: Redactor,
   ) {}
 
-  private deps() {
-    return { config: this.config, logs: this.logs, resources: this.resources, redactor: this.redactor };
-  }
-
-  create(existingVmUri?: string): FlutterSession {
+  create(options: SessionOptions = {}): FlutterSession {
     const id = `session_${++this.counter}`;
-    const session = new FlutterSession(id, this.deps(), existingVmUri);
+    const session = new FlutterSession(id, { config: this.config, redactor: this.redactor }, options);
     this.sessions.set(id, session);
     this.activeId = id;
     return session;
@@ -53,10 +45,13 @@ export class SessionManager {
   async remove(sessionId: string): Promise<boolean> {
     const session = this.sessions.get(sessionId);
     if (!session) return false;
-    await session.dispose();
-    this.sessions.delete(sessionId);
-    if (this.activeId === sessionId) {
-      this.activeId = this.sessions.size > 0 ? [...this.sessions.keys()].pop() : undefined;
+    try {
+      await session.dispose();
+    } finally {
+      this.sessions.delete(sessionId);
+      if (this.activeId === sessionId) {
+        this.activeId = this.sessions.size > 0 ? [...this.sessions.keys()].pop() : undefined;
+      }
     }
     return true;
   }

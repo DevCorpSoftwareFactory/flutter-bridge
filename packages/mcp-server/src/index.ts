@@ -1,18 +1,14 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { loadConfig } from "./config.js";
-import { LogStore } from "./logs/store.js";
-import { ResourceStore } from "./resources/store.js";
 import { Redactor } from "./security/redactor.js";
 import { SessionManager } from "./session/manager.js";
 import { createServer } from "./tools/index.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
-  const logs = new LogStore(config.logBufferSize);
-  const resources = new ResourceStore(config.resourceDir);
   const redactor = new Redactor(config.redactPatterns);
-  const manager = new SessionManager(config, logs, resources, redactor);
+  const manager = new SessionManager(config, redactor);
 
   const server = createServer(manager, config);
   const transport = new StdioServerTransport();
