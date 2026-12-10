@@ -1,5 +1,5 @@
 import type { VmClient } from "./client.js";
-import { BridgeError } from "../util/errors.js";
+import { BridgeError, errorMessage } from "../util/errors.js";
 
 /**
  * Thin helpers over the VM object model: reference ids returned by the VM are
@@ -49,11 +49,16 @@ export class ObjectTracker {
    * Releases a group. Inspector ids are disposed through the inspector
    * extension (the VM itself keeps the object while the group is alive);
    * plain VM object ids are released by simply dropping our reference.
+   *
+   * Failures are returned instead of swallowed: the caller decides how to log
+   * them. The reference is dropped either way, so a stale id cannot leak into
+   * the next group of the same name.
    */
-  async dispose(vm: VmClient, isolateId: string, group: string): Promise<{ disposed: number }> {
+  async dispose(vm: VmClient, isolateId: string, group: string): Promise<DisposeResult> {
     const ids = this.idsOf(group);
     this.refs.delete(group);
     let disposed = 0;
+    const failed: DisposeFailure[] = [];
     for (const id of ids) {
       if (id.startsWith("ext.flutter.inspector")) {
         try {
@@ -63,15 +68,27 @@ export class ObjectTracker {
             arg1: group,
           });
           disposed++;
-        } catch {
-          // the group may already be gone after a hot restart
+        } catch (err) {
+          // The group may already be gone after a hot restart, but the caller
+          // still needs to know the id was not released.
+          failed.push({ id, error: errorMessage(err) });
         }
       } else {
         disposed++;
       }
     }
-    return { disposed };
+    return { disposed, failed };
   }
+}
+
+export interface DisposeFailure {
+  id: string;
+  error: string;
+}
+
+export interface DisposeResult {
+  disposed: number;
+  failed: DisposeFailure[];
 }
 
 export interface IsolateSummary {

@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
+import { diagnostic, type DiagnosticLevel } from "../util/diagnostics.js";
 
 export interface JsonRpcError {
   code: number;
@@ -67,6 +68,11 @@ export class VmClient extends EventEmitter {
     return this.uri;
   }
 
+  /** Publishes a best-effort failure without aborting the caller. */
+  private diagnose(level: DiagnosticLevel, operation: string, message: string, error?: unknown): void {
+    this.emit("diagnostic", diagnostic(level, operation, message, error));
+  }
+
   isConnected(): boolean {
     return this.ws?.readyState === WebSocket.OPEN;
   }
@@ -98,6 +104,12 @@ export class VmClient extends EventEmitter {
         return;
       } catch (err) {
         lastError = err;
+        this.diagnose(
+          "debug",
+          "connect",
+          `connect attempt ${attempt}/${this.maxConnectAttempts} failed`,
+          err,
+        );
         if (attempt < this.maxConnectAttempts) {
           await new Promise((r) => setTimeout(r, Math.min(2000, 250 * 2 ** attempt)));
         }
@@ -142,9 +154,11 @@ export class VmClient extends EventEmitter {
     for (const stream of this.subscriptions) {
       try {
         await this.callRaw("streamListen", { streamId: stream });
-      } catch {
+      } catch (err) {
         // Isolate streams may not be available until an isolate starts; the
-        // subscription set is retried on the next reconnect.
+        // subscription set is retried on the next reconnect. Record it so the
+        // missing stream is visible instead of silently lost.
+        this.diagnose("warn", "resubscribe", `could not resubscribe to the '${stream}' stream`, err);
       }
     }
   }
@@ -186,11 +200,16 @@ export class VmClient extends EventEmitter {
         if (!this.isConnected()) continue;
         this.emit("connected");
         return;
-      } catch {
-        // Retry with the next backoff step.
+      } catch (err) {
+        // Retry with the next backoff step; the attempt is recorded so a
+        // flapping VM service leaves a trail.
+        this.diagnose("debug", "reconnect", `reconnect attempt ${attempt}/${this.maxReconnectAttempts} failed`, err);
       }
     }
-    if (!this.closedByUser) this.emit("reconnectFailed");
+    if (!this.closedByUser) {
+      this.diagnose("error", "reconnect", `could not reconnect after ${this.maxReconnectAttempts} attempts`);
+      this.emit("reconnectFailed");
+    }
   }
 
   private wait(ms: number): Promise<void> {
@@ -227,7 +246,10 @@ export class VmClient extends EventEmitter {
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(text) as Record<string, unknown>;
-    } catch {
+    } catch (err) {
+      // A malformed frame is dropped (nothing else can be done with it), but
+      // the loss must be visible. The payload is omitted so no app data leaks.
+      this.diagnose("debug", "message", `ignored a non-JSON VM service frame (${text.length} bytes)`, err);
       return;
     }
     if (typeof msg["method"] === "string") {

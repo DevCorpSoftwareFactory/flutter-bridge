@@ -39,4 +39,28 @@ describe("ObjectTracker", () => {
     expect(dispose?.params["objectId"]).toBeUndefined();
     expect(dispose?.params["objectGroup"]).toBeUndefined();
   });
+
+  it("returns disposeId failures instead of swallowing them", async () => {
+    fake = new FakeVmService(
+      baseVmHandler({
+        "ext.flutter.inspector.disposeId": () => {
+          throw new Error("already disposed");
+        },
+      }),
+    );
+    const uri = await fake.start();
+    client = new VmClient(uri);
+    await client.connect();
+
+    const tracker = new ObjectTracker();
+    tracker.track("props_1", "ext.flutter.inspector.widget/1");
+    tracker.track("props_1", "objects/2");
+    const result = await tracker.dispose(client, "isolates/1", "props_1");
+
+    expect(result.disposed).toBe(1);
+    expect(result.failed).toHaveLength(1);
+    expect(result.failed[0]!.id).toBe("ext.flutter.inspector.widget/1");
+    expect(result.failed[0]!.error).toContain("already disposed");
+    expect(tracker.idsOf("props_1")).toEqual([]);
+  });
 });

@@ -1,5 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { diagnostic, type DiagnosticLevel } from "../util/diagnostics.js";
 import { errorMessage } from "../util/errors.js";
 import { spawnCommand } from "../util/spawn.js";
 
@@ -81,6 +82,11 @@ export class FlutterTool extends EventEmitter {
     return this.outputBuffer.slice(-lines);
   }
 
+  /** Publishes a best-effort failure without aborting the caller. */
+  private diagnose(level: DiagnosticLevel, operation: string, message: string, error?: unknown): void {
+    this.emit("diagnostic", diagnostic(level, operation, message, error));
+  }
+
   async start(timeoutMs: number): Promise<{ vmServiceUri: string }> {
     const args = ["run", "--machine", "--no-version-check"];
     if (this.opts.deviceId) args.push("-d", this.opts.deviceId);
@@ -101,8 +107,10 @@ export class FlutterTool extends EventEmitter {
     });
     // start() may throw before awaiting `ready` (a failed process rejects it
     // through failAll); keep that rejection from surfacing as unhandled while
-    // still rejecting the await below.
-    void ready.catch(() => undefined);
+    // still rejecting the await below. The failure is recorded as a diagnostic.
+    void ready.catch((err: unknown) =>
+      this.diagnose("debug", "start", "flutter run did not report a ready daemon", err),
+    );
 
     this.proc.on("error", (err) => this.failAll(err));
     this.proc.on("exit", (code) => {
@@ -339,16 +347,24 @@ export class FlutterTool extends EventEmitter {
     // and always fall back to taskkill.
     try {
       if (proc.stdin && !proc.stdin.destroyed) await this.send("app.stop", { appId: this.appId }, 3000);
-    } catch {
-      // process may be gone already
+    } catch (err) {
+      // The process may be gone already; keep going and fall back to the kill
+      // path, but make the failed graceful stop observable.
+      this.diagnose("debug", "app.stop", "the app did not acknowledge app.stop; falling back to killing the process", err);
     }
     const graceful = await Promise.race([
       exited.then(() => true),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000)),
     ]);
     if (!graceful && proc.exitCode === null) {
-      killProcessTree(proc);
+      killProcessTree(proc, (operation, err) => {
+        this.diagnose("warn", operation, "could not kill the flutter process tree", err);
+      });
       await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 3000))]);
+      if (proc.exitCode === null) {
+        // Last resort is already spent: the process ignored the kill request.
+        this.diagnose("warn", "kill-wait", "the flutter process did not exit within 3000ms of the kill request");
+      }
     }
     this.proc = undefined;
   }
@@ -356,8 +372,9 @@ export class FlutterTool extends EventEmitter {
   async quit(): Promise<void> {
     try {
       await this.send("daemon.quit");
-    } catch {
-      // ignore
+    } catch (err) {
+      // The daemon may already be gone; stop() still runs the kill path.
+      this.diagnose("debug", "daemon.quit", "the flutter daemon did not acknowledge daemon.quit", err);
     }
     await this.stop();
   }
@@ -372,17 +389,17 @@ export function describeSpawnError(err: unknown): string {
 }
 
 /** Kills a flutter launcher and, on Windows, the whole process tree. */
-function killProcessTree(proc: ChildProcess): void {
+function killProcessTree(proc: ChildProcess, report: (operation: string, error: unknown) => void): void {
   try {
     proc.kill();
-  } catch {
-    // already gone
+  } catch (err) {
+    report("kill", err);
   }
   if (process.platform === "win32" && proc.pid) {
     try {
       execFileSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
-    } catch {
-      // already dead
+    } catch (err) {
+      report("taskkill", err);
     }
   }
 }
@@ -430,6 +447,7 @@ function runFlutterOnce(opts: DiscoverDevicesOptions, args: string[]): Promise<s
     let stdout = "";
     let stderr = "";
     let settled = false;
+    const killFailures: string[] = [];
     const finish = (fn: () => void): void => {
       if (settled) return;
       settled = true;
@@ -438,8 +456,11 @@ function runFlutterOnce(opts: DiscoverDevicesOptions, args: string[]): Promise<s
     };
     const timer = setTimeout(() => {
       finish(() => {
-        killProcessTree(proc);
-        reject(new Error(`flutter ${args.join(" ")} timed out after ${timeoutMs}ms`));
+        killProcessTree(proc, (operation, err) => {
+          killFailures.push(`${operation} failed: ${errorMessage(err)}`);
+        });
+        const cleanup = killFailures.length > 0 ? ` (cleanup: ${killFailures.join("; ")})` : "";
+        reject(new Error(`flutter ${args.join(" ")} timed out after ${timeoutMs}ms${cleanup}`));
       });
     }, timeoutMs);
     proc.stdout?.on("data", (d: Buffer) => {

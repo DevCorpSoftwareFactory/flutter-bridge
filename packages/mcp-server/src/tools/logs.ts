@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SessionManager } from "../session/manager.js";
-import { asBridgeError } from "../util/errors.js";
+import { asBridgeError, errorMessage } from "../util/errors.js";
 import { errorResult, jsonResult, textResult } from "./result.js";
 
 const sessionId = z.string().optional().describe("Target session id (defaults to the most recently active session)");
@@ -64,8 +64,8 @@ export function registerLogsTools(server: McpServer, manager: SessionManager): v
       try {
         const session = manager.get(id);
         const cleared = session.logs.clear();
+        const warnings: string[] = [];
         let appCleared: number | undefined;
-        let appClearError: string | undefined;
         try {
           const data = await session.bridge.call("logs.clearLogs");
           const value = Number(data["cleared"]);
@@ -73,15 +73,21 @@ export function registerLogsTools(server: McpServer, manager: SessionManager): v
         } catch (error) {
           // Best effort: apps without the bridge keep only the server buffer,
           // but the caller must know the app-side buffer was not cleared.
-          appClearError = error instanceof Error ? error.message : String(error);
+          const message = `app buffer not cleared: ${errorMessage(error)}`;
+          warnings.push(message);
+          session.logs.add({ level: "warn", tag: "logs", message });
         }
         const suffix =
           appCleared !== undefined
             ? ` (${appCleared} in the app)`
-            : appClearError !== undefined
-              ? ` (app buffer not cleared: ${appClearError})`
+            : warnings.length > 0
+              ? ` (${warnings[0]})`
               : "";
-        return textResult(`Cleared ${cleared} log entries${suffix}`);
+        return textResult(`Cleared ${cleared} log entries${suffix}`, {
+          cleared,
+          ...(appCleared !== undefined ? { appCleared } : {}),
+          ...(warnings.length > 0 ? { warnings } : {}),
+        });
       } catch (err) {
         const e = asBridgeError(err);
         return errorResult(e.code, e.message);

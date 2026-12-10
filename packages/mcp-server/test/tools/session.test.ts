@@ -10,6 +10,7 @@ import { SessionManager } from "../../src/session/manager.js";
 import { createServer } from "../../src/tools/index.js";
 import { baseVmHandler, FakeVmService } from "../helpers/fake_vm.js";
 import { FakeFlutterBin } from "../helpers/fake_flutter.js";
+import { bridgeVmHandler, FakeBridgeApp } from "../helpers/fake_bridge.js";
 
 interface ToolText {
   content: Array<{ type: string; text?: string }>;
@@ -171,8 +172,60 @@ describe("per-session logs and resources", () => {
     })) as ToolText;
     expect(textOf(cleared)).toContain("Cleared");
     expect(textOf(cleared)).toContain("app buffer not cleared");
-    expect(first!.logs.size()).toBe(0);
+    expect(first!.logs.query({ level: "warn", tags: ["logs"] }).entries).toHaveLength(1);
+    expect(first!.logs.query({}).entries.map((e) => e.message)).not.toContain("only-session-one");
     expect(second!.logs.size()).toBeGreaterThan(0);
     expect(second!.logs.query({}).entries.map((e) => e.message)).toContain("stream-log");
   });
+});
+
+describe("logs_clear app-side failure", () => {
+  let tmpDir: string;
+  let fake: FakeVmService | undefined;
+  let manager: SessionManager | undefined;
+
+  beforeAll(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-logs-clear-"));
+  });
+
+  afterAll(async () => {
+    await manager?.disposeAll();
+    await fake?.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("returns a warning and logs it when the app cannot clear its buffer", async () => {
+    const app = new FakeBridgeApp();
+    const base = bridgeVmHandler(app);
+    fake = new FakeVmService((method, params) => {
+      if (method === "ext.flutter.bridge.logs.clearLogs") throw new Error("app log buffer unavailable");
+      return base(method, params);
+    });
+    const wsUri = await fake.start();
+    const config = loadConfig({ APP_DIR: tmpDir, BRIDGE_RESOURCE_DIR: path.join(tmpDir, "res") });
+    const connected = await connectClient(config);
+    manager = connected.manager;
+
+    const attached = (await connected.client.callTool({
+      name: "session_attach",
+      arguments: { vmServiceUri: wsUri },
+    })) as ToolText;
+    expect(attached.isError).toBeFalsy();
+    const session = manager.list()[0]!;
+    session.logs.add({ level: "info", tag: "app", message: "before-clear" });
+
+    const cleared = (await connected.client.callTool({
+      name: "logs_clear",
+      arguments: { sessionId: session.id },
+    })) as ToolText;
+
+    const text = textOf(cleared);
+    expect(text).toContain('"warnings"');
+    expect(text).toContain("app buffer not cleared");
+    expect(text).toContain("app log buffer unavailable");
+    const warnings = session.logs.query({ level: "warn", tags: ["logs"] }).entries;
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.message).toContain("app log buffer unavailable");
+    expect(session.logs.query({}).entries.map((e) => e.message)).not.toContain("before-clear");
+  }, 30000);
 });

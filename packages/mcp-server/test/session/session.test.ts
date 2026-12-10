@@ -7,6 +7,7 @@ import { Redactor } from "../../src/security/redactor.js";
 import { SessionManager } from "../../src/session/manager.js";
 import { FlutterSession, httpServiceUri } from "../../src/session/session.js";
 import { baseVmHandler, FakeVmService } from "../helpers/fake_vm.js";
+import { FakeFlutterBin } from "../helpers/fake_flutter.js";
 
 let tmpDir: string;
 let fake: FakeVmService | undefined;
@@ -130,4 +131,59 @@ describe("inspector group TTL", () => {
     expect(warnings[0]!.message).toContain(group);
     expect(warnings[0]!.message).toContain("dispose exploded");
   });
+});
+
+describe("session diagnostics", () => {
+  it("logs dispose failures returned by ObjectTracker", async () => {
+    fake = new FakeVmService(
+      baseVmHandler({
+        "ext.flutter.inspector.getRootWidgetSummaryTree": () => ({
+          result: JSON.stringify({
+            description: "root",
+            children: [{ id: "ext.flutter.inspector.widget/1", description: "Text('hi')", children: [] }],
+          }),
+        }),
+        "ext.flutter.inspector.disposeId": () => {
+          throw new Error("dispose exploded");
+        },
+      }),
+    );
+    const wsUri = await fake.start();
+    const config = makeConfig();
+    session = new FlutterSession("dispose-fail", { config, redactor: new Redactor(config.redactPatterns) });
+    await session.attach(wsUri);
+
+    const group = session.nextGroup("tree");
+    await session.inspector.rootSummaryTree(group);
+    await session.dispose();
+
+    const warnings = session.logs.query({ level: "warn", tags: ["inspector"] }).entries;
+    const failure = warnings.find((e) => e.message.includes("dispose exploded"));
+    expect(failure).toBeDefined();
+    expect(failure?.message).toContain("ext.flutter.inspector.widget/1");
+    expect(failure?.message).toContain(group);
+  }, 15000);
+
+  it("logs flutter tool diagnostics emitted by a failed app.stop", async () => {
+    fake = new FakeVmService(baseVmHandler());
+    const wsUri = await fake.start();
+    const bin = await new FakeFlutterBin().create({ failAppStop: true, wsUri });
+    const config = loadConfig({
+      FLUTTER_BIN: bin,
+      APP_DIR: tmpDir,
+      BRIDGE_RESOURCE_DIR: path.join(tmpDir, "resources"),
+      BRIDGE_LAUNCH_TIMEOUT_MS: "15000",
+    });
+    session = new FlutterSession("flutter-diag", { config, redactor: new Redactor(config.redactPatterns) });
+    await session.launch();
+    expect(session.flutterTool?.running).toBe(true);
+
+    await session.flutterTool!.stop();
+
+    const flutterLogs = session.logs.query({ tags: ["flutter"] }).entries;
+    const diagnostic = flutterLogs.find((e) => e.message.includes("[app.stop]"));
+    expect(diagnostic).toBeDefined();
+    expect(diagnostic?.level).toBe("debug");
+    expect(diagnostic?.error).toContain("app.stop failed");
+  }, 30000);
 });

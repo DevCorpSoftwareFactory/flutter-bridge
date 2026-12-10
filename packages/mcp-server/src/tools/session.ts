@@ -1,12 +1,32 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SessionManager } from "../session/manager.js";
+import type { FlutterSession } from "../session/session.js";
 import type { Config } from "../config.js";
 import { listFlutterDevices } from "../session/flutter_tool.js";
-import { asBridgeError } from "../util/errors.js";
+import { asBridgeError, errorMessage } from "../util/errors.js";
 import { errorResult, jsonResult, textResult } from "./result.js";
 
 const sessionId = z.string().optional().describe("Target session id (defaults to the most recently active session)");
+
+/**
+ * Removes a session whose launch/attach failed. The removal itself may fail
+ * (a broken dispose), so the failure is logged on the session and returned so
+ * the tool result can carry it as a warning instead of discarding it.
+ */
+async function removeFailedSession(
+  manager: SessionManager,
+  session: FlutterSession,
+): Promise<string[]> {
+  try {
+    await manager.remove(session.id);
+    return [];
+  } catch (error) {
+    const warning = `could not remove session ${session.id} after the failure: ${errorMessage(error)}`;
+    session.logs.add({ level: "warn", tag: "session", message: warning });
+    return [warning];
+  }
+}
 
 export function registerSessionTools(server: McpServer, manager: SessionManager, config: Config): void {
   server.registerTool(
@@ -45,6 +65,7 @@ export function registerSessionTools(server: McpServer, manager: SessionManager,
       },
     },
     async ({ deviceId, appDir }) => {
+      let warnings: string[] = [];
       try {
         const existing = manager.active();
         if (existing?.flutterTool?.running) {
@@ -57,7 +78,7 @@ export function registerSessionTools(server: McpServer, manager: SessionManager,
           await session.launch();
         } catch (err) {
           // A failed launch must not leave a phantom session as the default.
-          await manager.remove(session.id).catch(() => undefined);
+          warnings = await removeFailedSession(manager, session);
           throw err;
         }
         const status = await session.status();
@@ -67,7 +88,7 @@ export function registerSessionTools(server: McpServer, manager: SessionManager,
         );
       } catch (err) {
         const e = asBridgeError(err);
-        return errorResult(e.code, e.message);
+        return errorResult(e.code, e.message, warnings.length > 0 ? { warnings } : undefined);
       }
     },
   );
@@ -86,20 +107,21 @@ export function registerSessionTools(server: McpServer, manager: SessionManager,
       },
     },
     async ({ vmServiceUri }) => {
+      let warnings: string[] = [];
       try {
         const uri = vmServiceUri ?? config.vmServiceUri;
         const session = manager.create(uri ? { vmServiceUri: uri } : {});
         try {
           await session.attach(vmServiceUri);
         } catch (err) {
-          await manager.remove(session.id).catch(() => undefined);
+          warnings = await removeFailedSession(manager, session);
           throw err;
         }
         const status = await session.status();
         return textResult(`Attached (session ${session.id})`, status);
       } catch (err) {
         const e = asBridgeError(err);
-        return errorResult(e.code, e.message);
+        return errorResult(e.code, e.message, warnings.length > 0 ? { warnings } : undefined);
       }
     },
   );

@@ -13,6 +13,7 @@ import { Redactor } from "../security/redactor.js";
 import { BridgeEventRing } from "./events.js";
 import { FlutterTool } from "./flutter_tool.js";
 import { BridgeError, errorMessage } from "../util/errors.js";
+import type { Diagnostic } from "../util/diagnostics.js";
 
 export interface SessionDeps {
   config: Config;
@@ -152,6 +153,20 @@ export class FlutterSession extends EventEmitter {
     });
   }
 
+  /**
+   * Copies a diagnostic emitted by a sub-client into the session log. Messages
+   * and errors pass through the redactor so a leaked token never reaches the
+   * buffer.
+   */
+  private logDiagnostic(tag: "vm" | "flutter", d: Diagnostic): void {
+    this.logs.add({
+      level: d.level,
+      tag,
+      message: this.deps.redactor.redactText(`[${d.operation}] ${d.message}`),
+      ...(d.error !== undefined ? { error: this.deps.redactor.redactText(d.error) } : {}),
+    });
+  }
+
   private warnGroupCleanup(error: unknown): void {
     if (this.groupCleanupWarned) return;
     this.groupCleanupWarned = true;
@@ -204,6 +219,7 @@ export class FlutterSession extends EventEmitter {
       });
     });
     tool.on("exit", () => this.emit("flutterExit"));
+    tool.on("diagnostic", (d: Diagnostic) => this.logDiagnostic("flutter", d));
     const { vmServiceUri } = await tool.start(this.deps.config.launchTimeoutMs);
     await this.connect(tool.getVmServiceUri() ?? vmServiceUri);
   }
@@ -222,6 +238,7 @@ export class FlutterSession extends EventEmitter {
     vm.on("connected", () => this.emit("connected", this.connectedUri ?? httpUri));
     vm.on("disconnected", () => this.emit("disconnected"));
     vm.on("reconnectFailed", () => this.emit("reconnectFailed"));
+    vm.on("diagnostic", (d: Diagnostic) => this.logDiagnostic("vm", d));
     await vm.connect();
     this.vm = vm;
     this.connectedUri = httpUri;
@@ -427,15 +444,25 @@ export class FlutterSession extends EventEmitter {
 
   async dispose(): Promise<void> {
     if (this.vm) {
+      const vm = this.vm;
       for (const group of new Set([...this.objects.groups(), ...this.groups.keys(), "default"])) {
         try {
-          await this.objects.dispose(this.vm, await this.isolateId(), group);
+          const result = await this.objects.dispose(vm, await this.isolateId(), group);
+          for (const failure of result.failed) {
+            this.logs.add({
+              level: "warn",
+              tag: "inspector",
+              message: `could not dispose inspector id ${failure.id} in group ${group}: ${failure.error}`,
+            });
+          }
         } catch (error) {
+          // isolateId() can fail when the app is already gone; the group still
+          // has to be reported, not silently dropped.
           this.warnInspectorDisposal(group, error);
         }
       }
       this.groups.clear();
-      await this.vm.close();
+      await vm.close();
     }
     if (this.tool) await this.tool.quit();
     this.removeAllListeners();

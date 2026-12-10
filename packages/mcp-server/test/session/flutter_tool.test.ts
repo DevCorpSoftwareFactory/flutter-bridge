@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { FlutterTool, listFlutterDevices } from "../../src/session/flutter_tool.js";
+import type { Diagnostic } from "../../src/util/diagnostics.js";
 import { FakeFlutterBin } from "../helpers/fake_flutter.js";
 
 let tool: FlutterTool | undefined;
@@ -70,6 +71,23 @@ describe("FlutterTool machine protocol", () => {
       else process.env.FAKE_FLUTTER_LOG = previous;
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("emits an app.stop diagnostic instead of throwing when the app rejects it", async () => {
+    const bin = await new FakeFlutterBin().create({ failAppStop: true });
+    tool = new FlutterTool({ flutterBin: bin, appDir: process.cwd() });
+    const diagnostics: Diagnostic[] = [];
+    tool.on("diagnostic", (d: Diagnostic) => diagnostics.push(d));
+    await tool.start(15000);
+
+    await tool.stop();
+
+    const failure = diagnostics.find((d) => d.operation === "app.stop");
+    expect(failure).toBeDefined();
+    expect(failure?.level).toBe("debug");
+    expect(failure?.message).toContain("falling back");
+    expect(failure?.error).toContain("app.stop failed");
+    expect(tool.running).toBe(false);
   });
 });
 

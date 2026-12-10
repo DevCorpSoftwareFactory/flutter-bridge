@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SessionManager } from "../session/manager.js";
 import type { Config } from "../config.js";
-import { asBridgeError } from "../util/errors.js";
+import { asBridgeError, errorMessage } from "../util/errors.js";
 import { errorResult, jsonResult, textResult } from "./result.js";
 
 const sessionId = z.string().optional().describe("Target session id (defaults to the most recently active session)");
@@ -144,11 +144,25 @@ export function registerVmTools(server: McpServer, manager: SessionManager, conf
         const session = manager.get(id);
         const vm = session.vmClient;
         const isolateId = await session.isolateId();
+        let microtasksError: string | undefined;
         const [ports, microtasks] = await Promise.all([
           vm.call("getPorts", { isolateId }),
-          vm.call("getQueuedMicrotasks", { isolateId }).catch(() => undefined),
+          vm.call("getQueuedMicrotasks", { isolateId }).catch((error: unknown) => {
+            // Older SDKs may not expose this RPC; keep the ports result but
+            // report why the microtask queue is missing.
+            microtasksError = `getQueuedMicrotasks failed: ${errorMessage(error)}`;
+            session.logs.add({ level: "debug", tag: "vm", message: microtasksError });
+            return undefined;
+          }),
         ]);
-        return jsonResult({ ports, microtasks }, "Ports and microtasks");
+        return jsonResult(
+          {
+            ports,
+            microtasks,
+            ...(microtasksError !== undefined ? { warnings: [microtasksError] } : {}),
+          },
+          "Ports and microtasks",
+        );
       } catch (err) {
         const e = asBridgeError(err);
         return errorResult(e.code, e.message);

@@ -68,17 +68,19 @@ class WidgetTesterHarness implements UiHarness {
       await tester.tapAt(offset);
     } else {
       final finder = _withIndex(target, _finder(target));
-      await _ensureVisible(finder);
+      await _ensureVisible(target, finder);
       await tester.tap(finder);
     }
     await pumpAndSettle();
   }
 
-  Future<void> _ensureVisible(Finder finder) async {
+  Future<void> _ensureVisible(UiTarget target, Finder finder) async {
     try {
       if (finder.evaluate().isNotEmpty) await tester.ensureVisible(finder);
-    } catch (_) {
-      // Not inside a scrollable: tap as-is.
+    } catch (error) {
+      // Not inside a scrollable (or off-stage): tap as-is, but leave a trail
+      // naming the selector that could not be scrolled into view.
+      debugPrint('flutter_dev_bridge: ensureVisible failed for ${target.by}="${target.value}": $error');
     }
   }
 
@@ -91,7 +93,7 @@ class WidgetTesterHarness implements UiHarness {
       await gesture.up();
     } else {
       final finder = _withIndex(target, _finder(target));
-      await _ensureVisible(finder);
+      await _ensureVisible(target, finder);
       await tester.longPress(finder);
     }
     await pumpAndSettle();

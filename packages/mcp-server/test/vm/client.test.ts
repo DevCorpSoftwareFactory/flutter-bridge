@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VmClient } from "../../src/vm/client.js";
+import type { Diagnostic } from "../../src/util/diagnostics.js";
 import { baseVmHandler, FakeVmService, NO_RESPONSE } from "../helpers/fake_vm.js";
 
 let fake: FakeVmService | undefined;
@@ -86,6 +87,33 @@ describe("VmClient", () => {
     await new Promise((r) => setTimeout(r, 100));
     await client.connect();
     expect(listens()).toBe(2);
+  });
+
+  it("emits a warn diagnostic when a stream cannot be resubscribed", async () => {
+    const base = baseVmHandler();
+    let failListen = false;
+    fake = new FakeVmService((method, params) => {
+      if (method === "streamListen" && failListen) throw new Error("stream unavailable");
+      return base(method, params);
+    });
+    const uri = await fake.start();
+    const vmClient = new VmClient(uri, { maxConnectAttempts: 1, maxReconnectAttempts: 2 });
+    client = vmClient;
+    const diagnostics: Diagnostic[] = [];
+    vmClient.on("diagnostic", (d: Diagnostic) => diagnostics.push(d));
+    await vmClient.connect();
+    await vmClient.listen("Logging");
+
+    failListen = true;
+    fake.dropConnections();
+
+    await vi.waitFor(() => {
+      expect(diagnostics.some((d) => d.operation === "resubscribe")).toBe(true);
+    });
+    const failure = diagnostics.find((d) => d.operation === "resubscribe");
+    expect(failure?.level).toBe("warn");
+    expect(failure?.message).toContain("Logging");
+    expect(failure?.error).toContain("stream unavailable");
   });
 
   it("rejects pending calls when the server disconnects", async () => {
