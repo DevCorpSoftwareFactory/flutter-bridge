@@ -1,0 +1,22 @@
+name: flutter_dev_bridge
+description: >-
+  In-app bridge that exposes Flutter app state, actions, UI interaction and
+  reproducible flows to AI agents over Dart VM service extensions.
+version: 0.1.0
+repository: https://example.invalid/flutter-bridge
+
+environment:
+  sdk: ^3.13.0
+  flutter: ">=3.47.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  yaml: ^3.1.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:

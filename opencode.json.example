@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "flutter-bridge": {
+        "type": "local",
+        "command": ["node", "packages/mcp-server/dist/index.js"],
+        "environment": {
+          "APP_DIR": "examples/demo_app",
+          "FLUTTER_BIN": "flutter",
+          "BRIDGE_RESOURCE_DIR": ".flutter_bridge"
+        }
+      }
+    }
+  }
+}

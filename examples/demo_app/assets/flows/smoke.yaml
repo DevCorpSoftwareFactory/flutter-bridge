@@ -1,0 +1,10 @@
+name: add_and_checkout
+description: Adds a product, asserts the cart state, checks out.
+steps:
+  - tap: { text: "Laptop" }
+  - expect: { text: "Cart: 1 item(s)", exact: false }
+  - expect_state: { path: "cart.items", matches: "Laptop" }
+  - snapshot: { label: after_add }
+  - tap: { key: "checkout" }
+  - expect_state: { path: "cart.items", equals: [] }
+  - log: { message: "checkout flow done" }

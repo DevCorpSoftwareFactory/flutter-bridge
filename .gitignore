@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+.flutter_bridge/
+.dart_tool/
+build/
+pubspec.lock

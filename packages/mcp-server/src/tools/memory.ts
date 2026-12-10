@@ -1,0 +1,216 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import type { SessionManager } from "../session/manager.js";
+import { asBridgeError } from "../util/errors.js";
+import { errorResult, jsonResult, textResult } from "./result.js";
+
+const sessionId = z.string().optional().describe("Target session id (defaults to the most recently active session)");
+
+export function registerMemoryTools(server: McpServer, manager: SessionManager): void {
+  server.registerTool(
+    "mem_allocation_profile",
+    {
+      title: "Allocation profile",
+      description:
+        "Returns the allocation profile of the heap per class (live/allocated bytes and instances), optionally forcing a GC first and grouping by class name across isolates.",
+      inputSchema: {
+        gc: z.boolean().optional().describe("Collect garbage before profiling"),
+        top: z.number().int().positive().optional().describe("Return only the N classes with the most live bytes"),
+        sessionId,
+      },
+    },
+    async ({ gc, top, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const vm = session.vmClient;
+        const isolateId = await session.isolateId();
+        if (gc) await vm.call("getAllocationProfile", { isolateId, gc: true });
+        const res = await vm.call<Record<string, unknown>>("getAllocationProfile", { isolateId, gc: false });
+        const members = (res["members"] as Array<Record<string, unknown>> | undefined) ?? [];
+        const rows = members.map((m) => ({
+          class: (m["class"] as Record<string, unknown> | undefined)?.["name"],
+          instancesCurrent: m["instancesCurrent"],
+          bytesCurrent: m["bytesCurrent"],
+          instancesAccumulated: m["instancesAccumulated"],
+          bytesAccumulated: m["bytesAccumulated"],
+        }));
+        rows.sort((a, b) => Number(b.bytesCurrent ?? 0) - Number(a.bytesCurrent ?? 0));
+        const limited = top ? rows.slice(0, top) : rows;
+        return jsonResult(
+          { timestamp: res["timestamp"], classes: limited, total: rows.length },
+          `Allocation profile: ${rows.length} classes${top ? `, top ${limited.length} shown` : ""}`,
+        );
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "mem_classes",
+    {
+      title: "Heap classes",
+      description: "Lists the classes of the isolate with instance counts and shallow size (getClassList).",
+      inputSchema: { sessionId },
+    },
+    async ({ sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const res = await session.vmClient.call<{ classes?: Array<Record<string, unknown>> }>("getClassList", {
+          isolateId: await session.isolateId(),
+        });
+        const classes = (res.classes ?? []).map((c) => ({
+          id: c["id"],
+          name: (c["name"] as string | undefined) ?? (c["class"] as Record<string, unknown> | undefined)?.["name"],
+          library: (c["library"] as Record<string, unknown> | undefined)?.["uri"],
+          instances: c["instances"],
+          bytes: c["bytes"],
+        }));
+        classes.sort((a, b) => Number(b.bytes ?? 0) - Number(a.bytes ?? 0));
+        return jsonResult(classes, `${classes.length} classes`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "mem_instances_of",
+    {
+      title: "Instances of a class",
+      description: "Lists live instances of a class from mem_classes (optionally fetching the full object of each instance).",
+      inputSchema: {
+        classId: z.string().describe("Class id from mem_classes"),
+        limit: z.number().int().positive().optional(),
+        sessionId,
+      },
+    },
+    async ({ classId, limit, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const vm = session.vmClient;
+        const isolateId = await session.isolateId();
+        const res = await vm.call("getInstances", { isolateId, objectId: classId, limit: limit ?? 20 });
+        return jsonResult(res, "Instances");
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "mem_retaining_path",
+    {
+      title: "Retaining path",
+      description:
+        "Answers 'what keeps this object alive?': returns the retaining path from an object id (or from an instance found by class) up to a root (GC root, static field,…). This is the leak-hunting tool.",
+      inputSchema: {
+        objectId: z.string().optional().describe("Object id (from mem_instances_of / debug_instances)"),
+        classId: z.string().optional().describe("Alternatively: find the first instance of this class"),
+        limit: z.number().int().positive().optional(),
+        sessionId,
+      },
+    },
+    async ({ objectId, classId, limit, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const vm = session.vmClient;
+        const isolateId = await session.isolateId();
+        let target = objectId;
+        if (!target) {
+          if (!classId) return errorResult("BAD_REQUEST", "provide objectId or classId");
+          const found = await vm.call<Record<string, unknown>>("getInstances", { isolateId, objectId: classId, limit: 1 });
+          const instances = (found["instances"] as Array<Record<string, unknown>> | undefined) ?? [];
+          const first = instances[0];
+          if (!first) return errorResult("NOT_FOUND", "no live instance of that class");
+          target = String(first["id"]);
+        }
+        const res = await vm.call("getRetainingPath", { isolateId, targetId: target, limit: limit ?? 50 });
+        return jsonResult(res, "Retaining path");
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "mem_inbound_refs",
+    {
+      title: "Inbound references",
+      description: "Lists every object that references a given object (who holds it).",
+      inputSchema: { objectId: z.string(), limit: z.number().int().positive().optional(), sessionId },
+    },
+    async ({ objectId, limit, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const res = await session.vmClient.call("getInboundReferences", {
+          isolateId: await session.isolateId(),
+          targetId: objectId,
+          limit: limit ?? 50,
+        });
+        return jsonResult(res, "Inbound references");
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "mem_heap_snapshot",
+    {
+      title: "Heap snapshot",
+      description:
+        "Requests a full heap snapshot and saves it to a resource file (.heapsnapshot, openable in Chrome DevTools Memory / Dart DevTools). The VM streams binary chunks; collection stops after a short idle window.",
+      inputSchema: { sessionId },
+    },
+    async ({ sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const vm = session.vmClient;
+        const isolateId = await session.isolateId();
+        await vm.listen("HeapSnapshot");
+        const chunks: Buffer[] = [];
+        let idleTimer: NodeJS.Timeout | undefined;
+        let settled = false;
+        const done = new Promise<void>((resolve) => {
+          const finish = (): void => {
+            if (settled) return;
+            settled = true;
+            if (idleTimer) clearTimeout(idleTimer);
+            resolve();
+          };
+          const onBinary = (chunk: Buffer): void => {
+            chunks.push(chunk);
+            if (idleTimer) clearTimeout(idleTimer);
+            idleTimer = setTimeout(finish, 1500);
+          };
+          vm.on("binary", onBinary);
+          setTimeout(finish, 20000);
+        });
+        await vm.call("requestHeapSnapshot", { isolateId });
+        await done;
+        vm.removeAllListeners("binary");
+        if (chunks.length === 0) {
+          return errorResult("TIMEOUT", "the VM did not stream a heap snapshot (is the profiler enabled?)");
+        }
+        const data = Buffer.concat(chunks);
+        if (data.subarray(0, 8).toString("utf8") !== "dartheap") {
+          return errorResult("INTERNAL", "heap snapshot does not start with the 'dartheap' magic");
+        }
+        const saved = session.resources.save("heap.heapsnapshot", data);
+        return textResult(`Heap snapshot saved: ${saved.path} (${saved.bytes} bytes, ${chunks.length} chunks)`, {
+          path: saved.path,
+          bytes: saved.bytes,
+        });
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+}
