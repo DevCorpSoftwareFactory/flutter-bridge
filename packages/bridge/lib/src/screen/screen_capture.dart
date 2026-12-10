@@ -117,6 +117,13 @@ class ScreenCapture {
 
   void registerOps(ExtensionRegistrar registrar) {
     registrar.register('screen.capture', (args) async {
+      final format = args['format'];
+      if (format is String && format.toLowerCase() != 'png') {
+        throw BridgeException(
+          BridgeErrorCode.unsupported,
+          "screen.capture only supports format 'png' (got '$format')",
+        );
+      }
       return capture(
         target: args['target'] as String?,
         margin: (args['margin'] as num?)?.toInt() ?? 0,

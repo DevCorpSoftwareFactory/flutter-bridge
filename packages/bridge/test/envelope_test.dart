@@ -56,5 +56,25 @@ void main() {
       final decoded = jsonDecode(response['result'] as String) as Map<String, dynamic>;
       expect((decoded['error'] as Map<String, dynamic>)['code'], 'INTERNAL');
     });
+
+    test('includes the stack in INTERNAL error details', () {
+      final stack = StackTrace.fromString('at explode (cart.dart:12)');
+      final response = encodeFailure(StateError('boom'), stack: stack);
+      final decoded = jsonDecode(response['result'] as String) as Map<String, dynamic>;
+      final error = decoded['error'] as Map<String, dynamic>;
+      expect(error['code'], 'INTERNAL');
+      final details = error['details'] as Map<String, dynamic>;
+      expect(details['stack'], contains('cart.dart:12'));
+    });
+
+    test('keeps BridgeException details and ignores the stack parameter', () {
+      final response = encodeFailure(
+        BridgeException(BridgeErrorCode.notFound, 'no path', {'path': 'x'}),
+        stack: StackTrace.fromString('at explode (cart.dart:12)'),
+      );
+      final decoded = jsonDecode(response['result'] as String) as Map<String, dynamic>;
+      final error = decoded['error'] as Map<String, dynamic>;
+      expect(error['details'], {'path': 'x'});
+    });
   });
 }

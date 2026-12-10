@@ -85,6 +85,7 @@ const GROUP_TITLES: Record<string, string> = {
   flow: "Flows (bridge)",
   frames: "Frame statistics (bridge)",
   net: "Network capture (bridge)",
+  objects: "Object ids (bridge)",
   perf: "Performance and timeline",
   mem: "Memory and leaks",
   io: "dart:io extensions",

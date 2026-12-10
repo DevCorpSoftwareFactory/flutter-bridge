@@ -180,7 +180,12 @@ class StateRegistry {
     registrar.register('state.getState', (args) async {
       final path = _requireString(args, 'path');
       final value = objects.encode(_entry(path).read());
-      return <String, dynamic>{'path': path, 'value': value};
+      final ref = value is Map<String, dynamic> ? value['\$ref'] : null;
+      return <String, dynamic>{
+        'path': path,
+        'value': value,
+        if (ref is String) '\$ref': ref,
+      };
     });
     registrar.register('state.setState', (args) async {
       final path = _requireString(args, 'path');

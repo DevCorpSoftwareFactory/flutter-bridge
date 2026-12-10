@@ -81,6 +81,10 @@ Map<String, dynamic> encodeFailure(Object error, {String? id, StackTrace? stack}
   } else {
     code = BridgeErrorCode.internal;
     message = error.toString();
+    // Protocol §5: INTERNAL details include the stack of the unexpected error.
+    if (stack != null) {
+      details = <String, dynamic>{'stack': stack.toString()};
+    }
   }
   return <String, dynamic>{
     'result': jsonEncode(<String, dynamic>{

@@ -98,4 +98,36 @@ describe("inspector group TTL", () => {
     });
     expect(dispose?.params["objectId"]).toBeUndefined();
   });
+
+  it("records a warn log when disposing an expired group fails", async () => {
+    fake = new FakeVmService(
+      baseVmHandler({
+        "ext.flutter.inspector.getRootWidgetSummaryTree": () => ({
+          result: JSON.stringify({ description: "root", children: [{ id: "inspector-1", description: "Text('hi')", children: [] }] }),
+        }),
+        "ext.flutter.inspector.disposeId": () => {
+          throw new Error("dispose exploded");
+        },
+      }),
+    );
+    const wsUri = await fake.start();
+    const config = makeConfig();
+    session = new FlutterSession("ttl-fail", {
+      config,
+      redactor: new Redactor(config.redactPatterns),
+      groupTtlMs: 20,
+    });
+    await session.attach(wsUri);
+
+    const group = session.nextGroup("tree");
+    await session.inspector.rootSummaryTree(group);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    session.nextGroup("tree");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    const warnings = session.logs.query({ level: "warn", tags: ["inspector"] }).entries;
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.message).toContain(group);
+    expect(warnings[0]!.message).toContain("dispose exploded");
+  });
 });

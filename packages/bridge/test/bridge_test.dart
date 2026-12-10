@@ -7,17 +7,21 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   late FlutterBridge bridge;
+  late StateRegistry state;
+  late NetCapture net;
 
   setUpAll(() {
     TestWidgetsFlutterBinding.ensureInitialized();
+    state = StateRegistry()
+      ..register('counter', read: () => 1)
+      ..register('writable', read: () => 0, write: (_) {});
+    net = NetCapture();
     bridge = FlutterBridge.init(
-      state: StateRegistry()
-        ..register('counter', read: () => 1)
-        ..register('writable', read: () => 0, write: (_) {}),
+      state: state,
       actions: ActionRegistry()..register('noop', (args) => 'ok'),
       flows: FlowRegistry()..registerYaml('name: f\nsteps:\n  - delay: {ms: 1}\n'),
-      net: NetCapture(),
-      config: FlutterBridgeConfig(appName: 'test_app', version: '1.0.0'),
+      net: net,
+      config: FlutterBridgeConfig(appName: 'test_app', version: '1.0.0', device: 'unit-test-device'),
     );
   });
 
@@ -65,10 +69,22 @@ void main() {
       expect(data['bridge'], '0.1.0');
       expect(
         data['capabilities'],
-        containsAll(['logs', 'objects', 'ui', 'screen', 'frames', 'state.read', 'state.write', 'actions', 'flows', 'net']),
+        containsAll(['logs', 'objects', 'ui', 'screen', 'frames', 'state.read', 'actions', 'flows', 'net']),
       );
+      // A writable path exists, but allowStateWrite is false: advertising
+      // state.write would promise an op that fails with DISABLED.
+      expect(data['capabilities'], isNot(contains('state.write')));
       expect((data['limits'] as Map<String, dynamic>)['logBuffer'], 10000);
       expect(data['mode'], 'debug');
+    });
+  });
+
+  testWidgets('adds meta.elapsedMs to every successful response', (tester) async {
+    await runBridged(() async {
+      final response = await callOp('core.ping');
+      final meta = response['meta'] as Map<String, dynamic>;
+      expect(meta['elapsedMs'], isA<int>());
+      expect(meta['elapsedMs'] as int, greaterThanOrEqualTo(0));
     });
   });
 
@@ -91,6 +107,33 @@ void main() {
       final missing = await callOp('state.getState', {'path': 'nope'});
       expect(missing['ok'], isFalse);
       expect((missing['error'] as Map<String, dynamic>)['code'], 'NOT_FOUND');
+    });
+  });
+
+  testWidgets('returns a top-level \$ref for object state values', (tester) async {
+    await runBridged(() async {
+      final thing = Object();
+      state.register('thing', read: () => thing);
+      final response = await callOp('state.getState', {'path': 'thing'});
+      expect(response['ok'], isTrue);
+      final data = response['data'] as Map<String, dynamic>;
+      final value = data['value'] as Map<String, dynamic>;
+      final ref = value['\$ref'];
+      expect(ref, isA<String>());
+      expect(data['\$ref'], ref);
+      expect(bridge.objectStore.get(ref as String), same(thing));
+    });
+  });
+
+  testWidgets('reports the stack of unexpected errors as INTERNAL details', (tester) async {
+    await runBridged(() async {
+      bridge.registrar.register('test.boom', (args) => throw StateError('kaboom'));
+      final response = await callOp('test.boom');
+      expect(response['ok'], isFalse);
+      final error = response['error'] as Map<String, dynamic>;
+      expect(error['code'], 'INTERNAL');
+      final details = error['details'] as Map<String, dynamic>;
+      expect(details['stack'], contains('bridge_test.dart'));
     });
   });
 
@@ -126,6 +169,7 @@ void main() {
       final data = response['data'] as Map<String, dynamic>;
       expect(data['appName'], 'test_app');
       expect(data['version'], '1.0.0');
+      expect(data['device'], 'unit-test-device');
       expect(data['themeMode'], 'dark');
       expect(data['platform'], isNotEmpty);
     });
@@ -142,6 +186,18 @@ void main() {
       expect(bridge.logs.capacity, 500);
       bridge.logs.add(BridgeLogLevel.info, 't', 'secret=abc');
       expect(bridge.logs.query().last.message, contains('<redacted>'));
+      // The new patterns must also reach the network capture.
+      final entry = net.record(method: 'POST', uri: '/login', requestBody: 'secret=abc');
+      expect(entry.detailJson(includeBody: true)['requestBody'], '<redacted>');
+      expect(net.redact('secret=abc'), '<redacted>');
+    });
+  });
+
+  testWidgets('rejects screen.capture formats other than png', (tester) async {
+    await runBridged(() async {
+      final response = await callOp('screen.capture', {'format': 'jpeg'});
+      expect(response['ok'], isFalse);
+      expect((response['error'] as Map<String, dynamic>)['code'], 'UNSUPPORTED');
     });
   });
 

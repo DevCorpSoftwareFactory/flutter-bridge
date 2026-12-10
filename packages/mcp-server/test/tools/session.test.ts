@@ -170,6 +170,7 @@ describe("per-session logs and resources", () => {
       arguments: { sessionId: first!.id },
     })) as ToolText;
     expect(textOf(cleared)).toContain("Cleared");
+    expect(textOf(cleared)).toContain("app buffer not cleared");
     expect(first!.logs.size()).toBe(0);
     expect(second!.logs.size()).toBeGreaterThan(0);
     expect(second!.logs.query({}).entries.map((e) => e.message)).toContain("stream-log");

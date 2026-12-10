@@ -57,9 +57,11 @@ class ExtensionRegistrar {
       return encodeFailure(e);
     }
     final id = payloadId(payload);
+    final stopwatch = Stopwatch()..start();
     try {
       final data = await handler(payloadArgs(payload));
-      return encodeSuccess(data, id: id);
+      // Protocol §2: every successful response carries `meta.elapsedMs`.
+      return encodeSuccess(data, id: id, meta: <String, dynamic>{'elapsedMs': stopwatch.elapsedMilliseconds});
     } catch (error, stack) {
       if (kDebugMode && error is! BridgeException) {
         debugPrint('flutter_dev_bridge: $name failed: $error\n$stack');

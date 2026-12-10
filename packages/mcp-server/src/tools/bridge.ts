@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SessionManager } from "../session/manager.js";
 import type { Config } from "../config.js";
+import { Redactor } from "../security/redactor.js";
 import { asBridgeError, BridgeError } from "../util/errors.js";
 import { errorResult, imageResult, jsonResult, textResult } from "./result.js";
 
@@ -76,23 +77,40 @@ export function registerBridgeTools(server: McpServer, manager: SessionManager, 
     {
       title: "Screen capture",
       description:
-        "Captures the current screen (or a widget by inspector id) as a PNG. Unlike the inspector screenshot, this works for the whole viewport.",
+        "Captures the current screen, a widget by inspector id, or a rectangular region as a PNG. Unlike the inspector screenshot, this works for the whole viewport.",
       inputSchema: {
         target: z.string().optional().describe("Inspector id of a widget, or omit for the whole screen"),
+        rect: z
+          .object({
+            left: z.number(),
+            top: z.number(),
+            width: z.number().positive(),
+            height: z.number().positive(),
+          })
+          .optional()
+          .describe("Logical-pixel region to capture; mutually exclusive with target"),
         margin: z.number().int().nonnegative().optional(),
         maxPixelRatio: z.number().positive().optional(),
         sessionId,
       },
     },
-    async ({ target: t, margin, maxPixelRatio, sessionId: id }) => {
+    async ({ target: t, rect, margin, maxPixelRatio, sessionId: id }) => {
       try {
         const session = manager.get(id);
         await session.bridge.requireCapability("screen");
-        const data = await session.bridge.call("screen.capture", {
-          ...(t ? { target: t } : {}),
-          ...(margin !== undefined ? { margin } : {}),
-          ...(maxPixelRatio !== undefined ? { maxPixelRatio } : {}),
-        });
+        if (rect && t) {
+          throw new BridgeError("BAD_REQUEST", "pass either 'target' or 'rect' to bridge_screen_capture, not both");
+        }
+        const data = rect
+          ? await session.bridge.call("screen.captureRegion", {
+              rect,
+              ...(maxPixelRatio !== undefined ? { maxPixelRatio } : {}),
+            })
+          : await session.bridge.call("screen.capture", {
+              ...(t ? { target: t } : {}),
+              ...(margin !== undefined ? { margin } : {}),
+              ...(maxPixelRatio !== undefined ? { maxPixelRatio } : {}),
+            });
         const base64 = String(data["base64"] ?? "");
         if (!base64) throw new BridgeError("INTERNAL", "bridge returned no image data");
         return imageResult(
@@ -229,10 +247,18 @@ export function registerBridgeTools(server: McpServer, manager: SessionManager, 
       description: "Returns the current route and the route stack.",
       inputSchema: { sessionId },
     },
-    bridgeTool("ui.route", "ui", async (session) => {
-      const data = await session.bridge.call("ui.route");
-      return { summary: `Route ${String(data["route"])}`, data };
-    }),
+    async ({ sessionId: id }) => {
+      // Read-only: works in profile too, so it is not gated on the debug-only
+      // `ui` capability.
+      try {
+        const session = manager.get(id);
+        const data = await session.bridge.call("ui.route");
+        return jsonResult(data, `Route ${String(data["route"])}`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message, e.details);
+      }
+    },
   );
 
   server.registerTool(
@@ -453,5 +479,177 @@ export function registerBridgeTools(server: McpServer, manager: SessionManager, 
       });
       return { summary: `Request ${args.id}`, data };
     }),
+  );
+
+  server.registerTool(
+    "bridge_events",
+    {
+      title: "Bridge push events",
+      description:
+        "Returns push events received from the app (type, seq, ts, payload): logs, state changes, janky frames, network traffic and flow steps. Use sinceSeq/nextSeq to page; flow events are always delivered.",
+      inputSchema: {
+        sinceSeq: z.number().int().nonnegative().optional().describe("Only events with seq greater than this (from a previous nextSeq)"),
+        types: z.array(z.string()).optional().describe("Only these event types (log, state, action, flow, frame, net)"),
+        limit: z.number().int().positive().optional().describe("Max events (default 200, newest kept)"),
+        sessionId,
+      },
+    },
+    async ({ sinceSeq, types, limit, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const { events, nextSeq } = session.bridgeEvents.query({ sinceSeq, types, limit });
+        return jsonResult(
+          { events, nextSeq },
+          `${events.length} bridge event${events.length === 1 ? "" : "s"} (nextSeq ${nextSeq})`,
+        );
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message, e.details);
+      }
+    },
+  );
+
+  server.registerTool(
+    "state_watch",
+    {
+      title: "Watch state",
+      description: "Subscribes to change notifications for one state path; changes arrive as bridge_events of type 'state'.",
+      inputSchema: { path: z.string().describe("Dot path, e.g. 'cart.items'"), sessionId },
+    },
+    bridgeTool("state.watch", "state.read", async (session, args: { path: string }) => {
+      const data = await session.bridge.call("state.watch", { path: args.path });
+      return { summary: `Watching state[${args.path}]`, data };
+    }),
+  );
+
+  server.registerTool(
+    "state_unwatch",
+    {
+      title: "Unwatch state",
+      description: "Stops change notifications for one state path.",
+      inputSchema: { path: z.string(), sessionId },
+    },
+    bridgeTool("state.unwatch", "state.read", async (session, args: { path: string }) => {
+      const data = await session.bridge.call("state.unwatch", { path: args.path });
+      return { summary: `Stopped watching state[${args.path}]`, data };
+    }),
+  );
+
+  server.registerTool(
+    "net_watch",
+    {
+      title: "Watch network traffic",
+      description: "Enables or disables push notifications for captured network exchanges (bridge_events of type 'net').",
+      inputSchema: { enabled: z.boolean(), sessionId },
+    },
+    bridgeTool("net.watch", "net", async (session, args: { enabled: boolean }) => {
+      const data = await session.bridge.call(args.enabled ? "net.watch" : "net.unwatch");
+      return { summary: args.enabled ? "Network capture watching" : "Network capture stopped", data };
+    }),
+  );
+
+  server.registerTool(
+    "net_clear",
+    {
+      title: "Clear network capture",
+      description: "Clears the network exchanges buffered in the app.",
+      inputSchema: { sessionId },
+    },
+    bridgeTool("net.clear", "net", async (session) => {
+      const data = await session.bridge.call("net.clear");
+      return { summary: `Cleared ${String(data["cleared"])} request(s)`, data };
+    }),
+  );
+
+  server.registerTool(
+    "frames_watch",
+    {
+      title: "Watch frames",
+      description: "Enables or disables push notifications for frame timings (bridge_events of type 'frame').",
+      inputSchema: { enabled: z.boolean(), sessionId },
+    },
+    bridgeTool("frames.watch", "frames", async (session, args: { enabled: boolean }) => {
+      const data = await session.bridge.call(args.enabled ? "frames.watch" : "frames.unwatch");
+      return { summary: args.enabled ? "Frame timing watching" : "Frame timing stopped", data };
+    }),
+  );
+
+  server.registerTool(
+    "objects_dispose",
+    {
+      title: "Dispose object ids",
+      description: "Frees `$ref` object ids the app retained for earlier tool results (optionally scoped to one group).",
+      inputSchema: {
+        ids: z.array(z.string()).describe("Object ids such as 'obj_12'"),
+        group: z.string().optional().describe("Object group the ids belong to"),
+        sessionId,
+      },
+    },
+    bridgeTool("objects.dispose", "objects", async (session, args: { ids: string[]; group?: string }) => {
+      const data = await session.bridge.call("objects.dispose", {
+        ids: args.ids,
+        ...(args.group ? { group: args.group } : {}),
+      });
+      return { summary: `Disposed ${String(data["disposed"])} object(s)`, data };
+    }),
+  );
+
+  server.registerTool(
+    "bridge_set_config",
+    {
+      title: "Configure the app bridge",
+      description:
+        "Updates the in-app bridge config (redaction patterns, log buffer size, screenshot pixel budget). The new redaction patterns also apply to the server's own log and event buffers.",
+      inputSchema: {
+        redact: z.array(z.string()).optional().describe("Additional redaction regexes (applied on top of the built-ins)"),
+        logBuffer: z.number().int().positive().optional().describe("App log ring buffer capacity"),
+        maxScreenshotPixels: z.number().int().positive().optional().describe("Pixel budget for screen captures"),
+        sessionId,
+      },
+    },
+    async ({ redact, logBuffer, maxScreenshotPixels, sessionId: id }) => {
+      try {
+        if (redact && redact.length > 0) {
+          try {
+            // Validate before touching the app so a bad pattern surfaces as
+            // BAD_REQUEST instead of leaving half-applied config.
+            new Redactor(redact);
+          } catch (err) {
+            return errorResult("BAD_REQUEST", `invalid redact pattern: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        const session = manager.get(id);
+        const data = await session.bridge.call("core.setConfig", {
+          ...(redact ? { redact } : {}),
+          ...(logBuffer !== undefined ? { logBuffer } : {}),
+          ...(maxScreenshotPixels !== undefined ? { maxScreenshotPixels } : {}),
+        });
+        if (redact && redact.length > 0) session.redactor.addPatterns(redact);
+        const applied = (data["applied"] as string[] | undefined) ?? [];
+        return jsonResult(data, `Bridge config applied: ${applied.join(", ") || "nothing"}`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message, e.details);
+      }
+    },
+  );
+
+  server.registerTool(
+    "ui_lifecycle",
+    {
+      title: "App lifecycle",
+      description: "Returns the app lifecycle state, locale, theme mode and brightness exactly as the bridge reports them.",
+      inputSchema: { sessionId },
+    },
+    async ({ sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const data = await session.bridge.call("ui.lifecycle");
+        return jsonResult(data, `Lifecycle ${String(data["state"])} (${String(data["themeMode"])}, ${String(data["brightness"])})`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message, e.details);
+      }
+    },
   );
 }

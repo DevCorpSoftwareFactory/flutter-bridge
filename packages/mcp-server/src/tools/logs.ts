@@ -57,14 +57,31 @@ export function registerLogsTools(server: McpServer, manager: SessionManager): v
     "logs_clear",
     {
       title: "Clear log buffer",
-      description: "Clears the server-side log buffer for the session.",
+      description: "Clears the server-side log buffer for the session and the app's own log buffer (when the bridge is available).",
       inputSchema: { sessionId },
     },
     async ({ sessionId: id }) => {
       try {
         const session = manager.get(id);
         const cleared = session.logs.clear();
-        return textResult(`Cleared ${cleared} log entries`);
+        let appCleared: number | undefined;
+        let appClearError: string | undefined;
+        try {
+          const data = await session.bridge.call("logs.clearLogs");
+          const value = Number(data["cleared"]);
+          if (Number.isFinite(value)) appCleared = value;
+        } catch (error) {
+          // Best effort: apps without the bridge keep only the server buffer,
+          // but the caller must know the app-side buffer was not cleared.
+          appClearError = error instanceof Error ? error.message : String(error);
+        }
+        const suffix =
+          appCleared !== undefined
+            ? ` (${appCleared} in the app)`
+            : appClearError !== undefined
+              ? ` (app buffer not cleared: ${appClearError})`
+              : "";
+        return textResult(`Cleared ${cleared} log entries${suffix}`);
       } catch (err) {
         const e = asBridgeError(err);
         return errorResult(e.code, e.message);

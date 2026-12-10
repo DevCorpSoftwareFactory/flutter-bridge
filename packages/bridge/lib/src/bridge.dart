@@ -31,6 +31,7 @@ class FlutterBridgeConfig {
     this.appName,
     this.packageName,
     this.version,
+    this.device,
     this.flutterVersion,
   });
 
@@ -48,6 +49,10 @@ class FlutterBridgeConfig {
   String? appName;
   String? packageName;
   String? version;
+
+  /// Device the app runs on (e.g. "Windows desktop", "emulator-5554");
+  /// reported by `core.getAppInfo` when set.
+  String? device;
 
   /// Reported by `core.ping`; the app's Flutter version is not available at
   /// runtime, so the app can pass it here.
@@ -80,6 +85,7 @@ class FlutterBridge {
   ObjectStore? _objects;
   EventBus? _events;
   LogCapture? _logs;
+  NetCapture? _net;
   ExtensionRegistrar? _registrar;
   UiDriver? _ui;
   ScreenCapture? _screen;
@@ -139,6 +145,7 @@ class FlutterBridge {
     _events = events;
 
     final logs = LogCapture(capacity: config.logBuffer, events: events, objects: objects);
+    _net = net;
     _configureRedaction(logs, net, config.redactPatterns);
     logs.install();
     _logs = logs;
@@ -158,7 +165,10 @@ class FlutterBridge {
     final frames = FrameStats(events: events)..install();
     _frames = frames;
 
-    final capabilities = <String>{'logs', 'objects', 'ui', 'screen', 'frames'};
+    final capabilities = <String>{'logs', 'objects', 'screen', 'frames'};
+    // UI interaction ops are debug-gated, so the capability is only advertised
+    // when they can actually run.
+    if (kDebugMode) capabilities.add('ui');
     final registrar = ExtensionRegistrar(capabilities: capabilities);
     _registrar = registrar;
 
@@ -168,7 +178,10 @@ class FlutterBridge {
       state.attach(objects: objects, events: events);
       state.registerOps(registrar, allowWrite: () => config.allowStateWrite && kDebugMode);
       capabilities.add('state.read');
-      if (state.hasWritable) capabilities.add('state.write');
+      // Writing must be allowed by config and possible for at least one path.
+      if (kDebugMode && config.allowStateWrite && state.hasWritable) {
+        capabilities.add('state.write');
+      }
     }
     if (actions != null) {
       actions.registerOps(registrar, allowRun: () => kDebugMode);
@@ -201,12 +214,15 @@ class FlutterBridge {
     registrar.install();
   }
 
-  void _configureRedaction(LogCapture logs, NetCapture? net, List<String>? patterns) {
+  /// Applies redaction patterns to the log capture and network capture. Both
+  /// are optional so a caller can update one without the other; the network
+  /// patterns are applied even when no log capture is present.
+  void _configureRedaction(LogCapture? logs, NetCapture? net, List<String>? patterns) {
     if (patterns == null || patterns.isEmpty) return;
     final regexes = patterns
         .map((p) => RegExp(p.startsWith('(?i)') ? p.substring(4) : p, caseSensitive: false))
         .toList();
-    logs.redact = (text) {
+    logs?.redact = (text) {
       var out = text;
       for (final pattern in regexes) {
         out = out.replaceAll(pattern, '<redacted>');
@@ -248,6 +264,7 @@ class FlutterBridge {
         if (config.version != null) 'version': config.version,
         'buildMode': kDebugMode ? 'debug' : (kProfileMode ? 'profile' : 'release'),
         'platform': Platform.operatingSystem,
+        if (config.device != null) 'device': config.device,
         'locale': lifecycle['locale'],
         'themeMode': lifecycle['themeMode'],
         'lifecycleState': lifecycle['state'],
@@ -263,7 +280,7 @@ class FlutterBridge {
       if (redact is List) {
         final patterns = redact.map((e) => e.toString()).toList();
         config.redactPatterns = patterns;
-        _configureRedaction(logs, null, patterns);
+        _configureRedaction(logs, _net, patterns);
         applied.add('redact');
       }
       final logBuffer = args['logBuffer'];

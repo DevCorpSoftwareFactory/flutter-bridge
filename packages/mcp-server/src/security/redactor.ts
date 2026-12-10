@@ -1,19 +1,36 @@
+/**
+ * Compiles a redaction pattern. Dart/user configs often use PCRE-style inline
+ * flags; JS has no (?i), so honor it by compiling case-insensitively and
+ * stripping the prefix.
+ */
+function compilePattern(pattern: string): RegExp {
+  let source = pattern;
+  let flags = "gi";
+  if (source.startsWith("(?i)")) source = source.slice(4);
+  else if (source.startsWith("(?-i)")) {
+    source = source.slice(5);
+    flags = "g";
+  }
+  return new RegExp(source, flags);
+}
+
 export class Redactor {
   private readonly patterns: RegExp[];
 
   constructor(patterns: string[]) {
-    this.patterns = patterns.map((p) => {
-      // Dart/user configs often use PCRE-style inline flags; JS has no (?i),
-      // so honor it by compiling case-insensitively and stripping the prefix.
-      let source = p;
-      let flags = "gi";
-      if (source.startsWith("(?i)")) source = source.slice(4);
-      else if (source.startsWith("(?-i)")) {
-        source = source.slice(5);
-        flags = "g";
-      }
-      return new RegExp(source, flags);
-    });
+    this.patterns = patterns.map((p) => compilePattern(p));
+  }
+
+  /**
+   * Adds patterns for redaction without dropping the built-ins. Used by
+   * `bridge_set_config` so an agent's extra rules apply to data captured
+   * after the call.
+   */
+  addPatterns(patterns: string[]): void {
+    // Compile first so a single invalid pattern cannot leave the redactor
+    // half-updated.
+    const compiled = patterns.map((p) => compilePattern(p));
+    this.patterns.push(...compiled);
   }
 
   redactText(text: string): string {

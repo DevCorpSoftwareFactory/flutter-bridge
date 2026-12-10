@@ -7,10 +7,12 @@ import { InspectorClient } from "../inspector/client.js";
 import { BridgeClient } from "../bridge/client.js";
 import { FlowRunner } from "../flows/runner.js";
 import { LogStore } from "../logs/store.js";
+import type { LogLevel } from "../logs/store.js";
 import { ResourceStore } from "../resources/store.js";
 import { Redactor } from "../security/redactor.js";
+import { BridgeEventRing } from "./events.js";
 import { FlutterTool } from "./flutter_tool.js";
-import { BridgeError } from "../util/errors.js";
+import { BridgeError, errorMessage } from "../util/errors.js";
 
 export interface SessionDeps {
   config: Config;
@@ -39,6 +41,15 @@ export interface SessionStatus {
 }
 
 const GROUP_TTL_MS = 10 * 60 * 1000;
+
+const LOG_LEVELS: readonly LogLevel[] = ["trace", "debug", "info", "warn", "error", "fatal"];
+
+/** Normalizes app log levels (Dart also reports `warning`). */
+export function normalizeLogLevel(value: unknown): LogLevel {
+  const name = String(value ?? "info").toLowerCase();
+  if (name === "warning") return "warn";
+  return (LOG_LEVELS as readonly string[]).includes(name) ? (name as LogLevel) : "info";
+}
 
 /**
  * Normalizes a VM service URI to its HTTP form. Launch/attach inputs may be
@@ -75,6 +86,8 @@ export class FlutterSession extends EventEmitter {
   readonly deviceId?: string;
   readonly logs: LogStore;
   readonly resources: ResourceStore;
+  /** Push events from the app, kept for `bridge_events`. */
+  readonly bridgeEvents: BridgeEventRing;
   private vm?: VmClient;
   private tool?: FlutterTool;
   private inspectorClient?: InspectorClient;
@@ -88,6 +101,12 @@ export class FlutterSession extends EventEmitter {
   private readonly existingVmUri?: string;
   private connectedUri?: string;
   private wsUri?: string;
+  /** Highest app log seq ingested; also detects an app restart (seq reset). */
+  private appLogSeq = 0;
+  private appLogsWatching = false;
+  private appLogSync?: Promise<void>;
+  private readonly inspectorDisposalWarned = new Set<string>();
+  private groupCleanupWarned = false;
 
   constructor(id: string, deps: SessionDeps, options: SessionOptions = {}) {
     super();
@@ -98,6 +117,7 @@ export class FlutterSession extends EventEmitter {
     this.existingVmUri = options.vmServiceUri ?? deps.config.vmServiceUri;
     this.groupTtlMs = deps.groupTtlMs ?? GROUP_TTL_MS;
     this.logs = new LogStore(deps.config.logBufferSize);
+    this.bridgeEvents = new BridgeEventRing();
     // Each session gets its own resource directory so one session never lists
     // (or overwrites) another session's artifacts.
     this.resources = new ResourceStore(path.join(deps.config.resourceDir, id));
@@ -114,10 +134,32 @@ export class FlutterSession extends EventEmitter {
   nextGroup(prefix = "group"): string {
     const group = `${prefix}_${++this.groupCounter}`;
     this.groups.set(group, Date.now());
-    void this.disposeExpiredGroups().catch(() => {
-      // Inspector disposal is best effort: a hot restart may drop the groups.
+    void this.disposeExpiredGroups().catch((error: unknown) => {
+      // Inspector disposal is best effort, but a failure must be visible.
+      this.warnGroupCleanup(error);
     });
     return group;
+  }
+
+  /** Warns once per group so a broken disposeId does not flood the buffer. */
+  private warnInspectorDisposal(group: string, error: unknown): void {
+    if (this.inspectorDisposalWarned.has(group)) return;
+    this.inspectorDisposalWarned.add(group);
+    this.logs.add({
+      level: "warn",
+      tag: "inspector",
+      message: `could not dispose inspector group ${group}: ${errorMessage(error)}`,
+    });
+  }
+
+  private warnGroupCleanup(error: unknown): void {
+    if (this.groupCleanupWarned) return;
+    this.groupCleanupWarned = true;
+    this.logs.add({
+      level: "warn",
+      tag: "inspector",
+      message: `inspector group cleanup failed: ${errorMessage(error)}`,
+    });
   }
 
   /**
@@ -135,8 +177,9 @@ export class FlutterSession extends EventEmitter {
         for (const id of ids) {
           try {
             await this.inspectorClient.disposeId(id, group);
-          } catch {
+          } catch (error) {
             // the group may already be gone after a hot restart
+            this.warnInspectorDisposal(group, error);
           }
         }
       }
@@ -190,17 +233,17 @@ export class FlutterSession extends EventEmitter {
     await vm.listen("Extension");
     vm.on("stream:Logging", (event: Record<string, unknown>) => this.onLoggingEvent(event));
     vm.on("stream:Extension", (event: Record<string, unknown>) => this.onExtensionEvent(event));
+    // A reconnect (or a hot restart, which resets the app-side sequence) must
+    // resubscribe and re-seed without duplicating buffered entries.
+    vm.on("connected", () => void this.syncAppLogs());
+    void this.syncAppLogs();
   }
 
   private onLoggingEvent(event: Record<string, unknown>): void {
     const logRecord = event["logRecord"] as Record<string, unknown> | undefined;
     if (!logRecord) return;
-    const levelName = String(logRecord["level"] ?? "info").toLowerCase();
-    const level = (["trace", "debug", "info", "warning", "error", "fatal"].includes(levelName)
-      ? levelName === "warning" ? "warn" : levelName
-      : "info") as "trace" | "debug" | "info" | "warn" | "error" | "fatal";
     this.logs.add({
-      level,
+      level: normalizeLogLevel(logRecord["level"]),
       tag: String(logRecord["loggerName"] ?? "dart"),
       message: this.deps.redactor.redactText(String(logRecord["message"] ?? "")),
       ...(logRecord["error"] !== undefined ? { error: this.deps.redactor.redactText(String(logRecord["error"])) } : {}),
@@ -212,16 +255,85 @@ export class FlutterSession extends EventEmitter {
     if (event["extensionKind"] !== "ext.flutter.bridge.event") return;
     const data = event["extensionData"] as Record<string, unknown> | undefined;
     if (!data) return;
-    this.emit("bridgeEvent", this.deps.redactor.redactValue(data));
-    if (data["type"] === "log") {
-      const payload = (data["payload"] ?? {}) as Record<string, unknown>;
+    const redacted = this.deps.redactor.redactValue(data) as Record<string, unknown>;
+    this.bridgeEvents.push({
+      type: String(redacted["type"] ?? "unknown"),
+      ...(typeof redacted["ts"] === "string" ? { ts: redacted["ts"] } : {}),
+      payload: redacted["payload"],
+    });
+    this.emit("bridgeEvent", redacted);
+    if (redacted["type"] === "log") {
+      this.addAppLog((redacted["payload"] ?? {}) as Record<string, unknown>);
+    }
+  }
+
+  /**
+   * Subscribes to the app's structured logs and copies the buffer the app
+   * already captured into the session store. `logs.watch` is issued once per
+   * connection; the `sinceSeq` cursor keeps reconnects from duplicating
+   * entries, and a reset app sequence (hot restart) triggers a full re-seed.
+   */
+  syncAppLogs(): Promise<void> {
+    if (this.appLogSync) return this.appLogSync;
+    this.appLogSync = this.runAppLogSync().finally(() => {
+      this.appLogSync = undefined;
+    });
+    return this.appLogSync;
+  }
+
+  private async runAppLogSync(): Promise<void> {
+    const bridge = this.bridgeClient;
+    if (!bridge) return;
+    try {
+      if (!this.appLogsWatching) {
+        await bridge.call("logs.watch");
+        this.appLogsWatching = true;
+      }
+      let data = await bridge.call("logs.getLogs", { sinceSeq: this.appLogSeq });
+      const nextSeq = Number(data["nextSeq"] ?? 0);
+      if (this.appLogSeq > 0 && nextSeq < this.appLogSeq) {
+        // The app restarted: its log buffer and sequence start over, and the
+        // in-app subscription with them.
+        this.appLogSeq = 0;
+        await bridge.call("logs.watch");
+        data = await bridge.call("logs.getLogs", { sinceSeq: 0 });
+      }
+      this.ingestAppLogs(data["entries"]);
+    } catch (error) {
+      // Seeding is best effort: apps without the bridge (or in profile) simply
+      // keep streaming through the Logging/Extension listeners.
       this.logs.add({
-        level: (payload["level"] as "trace" | "debug" | "info" | "warn" | "error" | "fatal" | undefined) ?? "info",
-        tag: String(payload["tag"] ?? "app"),
-        message: this.deps.redactor.redactText(String(payload["message"] ?? "")),
-        ...(payload["error"] !== undefined ? { error: this.deps.redactor.redactText(String(payload["error"])) } : {}),
+        level: "debug",
+        tag: "logs",
+        message: `app log seeding failed: ${errorMessage(error)}`,
       });
     }
+  }
+
+  private ingestAppLogs(entries: unknown): void {
+    if (!Array.isArray(entries)) return;
+    for (const entry of entries) {
+      if (typeof entry !== "object" || entry === null) continue;
+      this.addAppLog(entry as Record<string, unknown>);
+    }
+  }
+
+  /** Adds one app log entry, deduplicating through the app-side sequence. */
+  private addAppLog(entry: Record<string, unknown>): void {
+    const seq = typeof entry["seq"] === "number" ? entry["seq"] : undefined;
+    if (seq !== undefined) {
+      if (seq < this.appLogSeq) this.appLogSeq = 0;
+      if (seq <= this.appLogSeq) return;
+      this.appLogSeq = seq;
+    }
+    this.logs.add({
+      level: normalizeLogLevel(entry["level"]),
+      tag: String(entry["tag"] ?? "app"),
+      ...(typeof entry["ts"] === "string" ? { ts: entry["ts"] } : {}),
+      message: this.deps.redactor.redactText(String(entry["message"] ?? "")),
+      ...(entry["error"] !== undefined ? { error: this.deps.redactor.redactText(String(entry["error"])) } : {}),
+      ...(entry["stack"] !== undefined ? { stack: String(entry["stack"]) } : {}),
+    });
   }
 
   async isolateId(): Promise<string> {
@@ -284,7 +396,8 @@ export class FlutterSession extends EventEmitter {
     if (connected) {
       try {
         isolates = (await listIsolates(this.vm!)).map((i) => ({ id: i.id, name: i.name }));
-      } catch {
+      } catch (error) {
+        this.logs.add({ level: "debug", tag: "session", message: `could not list isolates: ${errorMessage(error)}` });
         isolates = [];
       }
     }
@@ -293,7 +406,8 @@ export class FlutterSession extends EventEmitter {
       try {
         const ping = await this.bridge.ping();
         bridge = { protocol: ping.protocol, bridge: ping.bridge, capabilities: ping.capabilities };
-      } catch {
+      } catch (error) {
+        this.logs.add({ level: "debug", tag: "bridge", message: `bridge ping failed: ${errorMessage(error)}` });
         bridge = undefined;
       }
     }
@@ -316,8 +430,8 @@ export class FlutterSession extends EventEmitter {
       for (const group of new Set([...this.objects.groups(), ...this.groups.keys(), "default"])) {
         try {
           await this.objects.dispose(this.vm, await this.isolateId(), group);
-        } catch {
-          // best effort
+        } catch (error) {
+          this.warnInspectorDisposal(group, error);
         }
       }
       this.groups.clear();

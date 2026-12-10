@@ -2,7 +2,7 @@
 
 Generated from the running server (`npm run docs:tools`); do not edit by hand.
 
-**86 tools** across 16 families.
+**95 tools** across 17 families.
 
 Every tool accepts an optional `sessionId` argument that targets a specific session
 (defaults to the most recently active one), so it is omitted from each table below.
@@ -32,15 +32,36 @@ Returns app name, package, version, build mode, platform, device, locale, theme 
 
 _No parameters._
 
+### `bridge_events`
+
+Returns push events received from the app (type, seq, ts, payload): logs, state changes, janky frames, network traffic and flow steps. Use sinceSeq/nextSeq to page; flow events are always delivered.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `sinceSeq` | integer | Only events with seq greater than this (from a previous nextSeq) |
+| `types` | array<string> | Only these event types (log, state, action, flow, frame, net) |
+| `limit` | integer | Max events (default 200, newest kept) |
+
 ### `bridge_screen_capture`
 
-Captures the current screen (or a widget by inspector id) as a PNG. Unlike the inspector screenshot, this works for the whole viewport.
+Captures the current screen, a widget by inspector id, or a rectangular region as a PNG. Unlike the inspector screenshot, this works for the whole viewport.
 
 | Parameter | Type | Description |
 |---|---|---|
 | `target` | string | Inspector id of a widget, or omit for the whole screen |
+| `rect` | { left: number, top: number, width: number, height: number } | Logical-pixel region to capture; mutually exclusive with target |
 | `margin` | integer |  |
 | `maxPixelRatio` | number |  |
+
+### `bridge_set_config`
+
+Updates the in-app bridge config (redaction patterns, log buffer size, screenshot pixel budget). The new redaction patterns also apply to the server's own log and event buffers.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `redact` | array<string> | Additional redaction regexes (applied on top of the built-ins) |
+| `logBuffer` | integer | App log ring buffer capacity |
+| `maxScreenshotPixels` | integer | Pixel budget for screen captures |
 
 ### `bridge_status`
 
@@ -167,6 +188,14 @@ Returns frame timing statistics collected by the bridge (jank count, worst frame
 | Parameter | Type | Description |
 |---|---|---|
 | `reset` | boolean |  |
+
+### `frames_watch`
+
+Enables or disables push notifications for frame timings (bridge_events of type 'frame').
+
+| Parameter | Type | Description |
+|---|---|---|
+| `enabled` | boolean |  |
 
 ## Flutter inspector
 
@@ -325,7 +354,7 @@ Returns the socket profile of the app (open sockets, sent/received bytes) and op
 
 ### `logs_clear`
 
-Clears the server-side log buffer for the session.
+Clears the server-side log buffer for the session and the app's own log buffer (when the bridge is available).
 
 _No parameters._
 
@@ -402,6 +431,12 @@ Answers 'what keeps this object alive?': returns the retaining path from an obje
 
 ## Network capture (bridge)
 
+### `net_clear`
+
+Clears the network exchanges buffered in the app.
+
+_No parameters._
+
 ### `net_request_detail`
 
 Returns headers and (optionally) bodies of one captured request. Bodies are redacted before leaving the app.
@@ -419,6 +454,25 @@ Lists HTTP requests captured by the bridge (method, uri, status, duration). For 
 |---|---|---|
 | `sinceSeq` | integer |  |
 | `limit` | integer |  |
+
+### `net_watch`
+
+Enables or disables push notifications for captured network exchanges (bridge_events of type 'net').
+
+| Parameter | Type | Description |
+|---|---|---|
+| `enabled` | boolean |  |
+
+## Object ids (bridge)
+
+### `objects_dispose`
+
+Frees `$ref` object ids the app retained for earlier tool results (optionally scoped to one group).
+
+| Parameter | Type | Description |
+|---|---|---|
+| `ids` | array<string> | Object ids such as 'obj_12' |
+| `group` | string | Object group the ids belong to |
 
 ## Performance and timeline
 
@@ -562,6 +616,22 @@ Takes a labeled snapshot of the exposed state (for before/after diffs).
 |---|---|---|
 | `label` | string |  |
 
+### `state_unwatch`
+
+Stops change notifications for one state path.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `path` | string |  |
+
+### `state_watch`
+
+Subscribes to change notifications for one state path; changes arrive as bridge_events of type 'state'.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `path` | string | Dot path, e.g. 'cart.items' |
+
 ## Flutter toolchain
 
 ### `toolchain_analyze`
@@ -622,6 +692,12 @@ Enters text into a text field (by target, or the focused field) and optionally s
 | `target` | { by: `key` | `text` | `semantics` | `type` | `inspectorId` | `offset`, value: string, index: integer, exact: boolean } | How to locate the widget to interact with |
 | `text` | string |  |
 | `submit` | boolean |  |
+
+### `ui_lifecycle`
+
+Returns the app lifecycle state, locale, theme mode and brightness exactly as the bridge reports them.
+
+_No parameters._
 
 ### `ui_long_press`
 
