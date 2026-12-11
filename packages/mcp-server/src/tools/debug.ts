@@ -171,7 +171,7 @@ export function registerDebugTools(server: McpServer, manager: SessionManager, c
     {
       title: "Instances of a class",
       description:
-        "Lists live instances of a class (getInstances). Find classes by name with `class: 'CartModel'` after listing classes via the library id, or pass classId directly.",
+        "Lists live instances of a class (getInstances). Find classes by name with `className: 'CartModel'` after listing classes via the library id, or pass classId directly.",
       inputSchema: {
         classId: z.string().optional().describe("Class id (from a library or getObject)"),
         className: z.string().optional().describe("Class name to resolve from the isolate's root library"),

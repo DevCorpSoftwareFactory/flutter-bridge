@@ -11,10 +11,19 @@ typedef BridgeOpHandler = FutureOr<Map<String, dynamic>> Function(Map<String, dy
 ///
 /// [registerServiceExtension] prefixes `ext.flutter.`, so an op named
 /// `core.ping` becomes the VM RPC `ext.flutter.bridge.core.ping`.
+///
+/// When [authToken] is set, every op (including `core.ping`) requires the same
+/// value in the payload's `token` field and answers `UNAUTHORIZED` otherwise.
+/// The check runs before the handler, so an op cannot reveal app data to an
+/// unauthenticated caller.
 class ExtensionRegistrar {
-  ExtensionRegistrar({required this.capabilities});
+  ExtensionRegistrar({required this.capabilities, this.authToken});
 
   final Set<String> capabilities;
+
+  /// Shared secret configured by [FlutterBridgeConfig.authToken]; null means
+  /// the bridge is unauthenticated (loopback-only default).
+  final String? authToken;
   final Map<String, BridgeOpHandler> _ops = <String, BridgeOpHandler>{};
   bool _installed = false;
 
@@ -47,9 +56,6 @@ class ExtensionRegistrar {
   /// hosts that dispatch ops themselves.
   Future<Map<String, dynamic>> invoke(String name, Map<String, String> parameters) async {
     final handler = _ops[name];
-    if (handler == null) {
-      return encodeFailure(BridgeException(BridgeErrorCode.notFound, 'unknown bridge op $name'));
-    }
     final Map<String, dynamic> payload;
     try {
       payload = decodePayload(parameters, op: name);
@@ -57,6 +63,22 @@ class ExtensionRegistrar {
       return encodeFailure(e);
     }
     final id = payloadId(payload);
+    // Authentication precedes dispatch and op lookup: a wrong token gets the
+    // same UNAUTHORIZED answer for every op, so it cannot be used to probe
+    // which ops exist or what they return.
+    final expected = authToken;
+    if (expected != null && payload['token'] != expected) {
+      return encodeFailure(
+        BridgeException(
+          BridgeErrorCode.unauthorized,
+          'bridge auth token missing or invalid; set FlutterBridgeConfig.authToken to the server BRIDGE_AUTH_TOKEN value',
+        ),
+        id: id,
+      );
+    }
+    if (handler == null) {
+      return encodeFailure(BridgeException(BridgeErrorCode.notFound, 'unknown bridge op $name'));
+    }
     final stopwatch = Stopwatch()..start();
     try {
       final data = await handler(payloadArgs(payload));

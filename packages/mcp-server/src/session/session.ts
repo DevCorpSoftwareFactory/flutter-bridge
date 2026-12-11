@@ -26,6 +26,14 @@ export interface SessionOptions {
   vmServiceUri?: string;
   appDir?: string;
   deviceId?: string;
+  /** Launch mode: debug (default) or profile. Profile disables mutating ops. */
+  mode?: "debug" | "profile";
+  /** `flutter run --flavor <name>`. */
+  flavor?: string;
+  /** Repeated `--dart-define KEY=VALUE`. */
+  dartDefines?: string[];
+  /** Entrypoint (`-t`), e.g. `lib/main_dev.dart`. */
+  target?: string;
 }
 
 export interface SessionStatus {
@@ -39,6 +47,11 @@ export interface SessionStatus {
   bridge?: { protocol: string; bridge: string; capabilities: string[] };
   appDir: string;
   deviceId?: string;
+  /** Launch mode the session was created with (default `debug`). */
+  mode: "debug" | "profile";
+  flavor?: string;
+  target?: string;
+  dartDefines?: string[];
 }
 
 const GROUP_TTL_MS = 10 * 60 * 1000;
@@ -85,6 +98,11 @@ export class FlutterSession extends EventEmitter {
   readonly id: string;
   readonly appDir: string;
   readonly deviceId?: string;
+  /** Launch mode: `debug` unless requested otherwise. */
+  readonly mode: "debug" | "profile";
+  readonly flavor?: string;
+  readonly target?: string;
+  readonly dartDefines: string[];
   readonly logs: LogStore;
   readonly resources: ResourceStore;
   /** Push events from the app, kept for `bridge_events`. */
@@ -115,8 +133,13 @@ export class FlutterSession extends EventEmitter {
     this.deps = deps;
     this.appDir = path.resolve(options.appDir ?? deps.config.appDir);
     this.deviceId = options.deviceId ?? deps.config.deviceId;
+    this.mode = options.mode ?? "debug";
+    this.flavor = options.flavor;
+    this.target = options.target;
+    this.dartDefines = options.dartDefines ?? [];
     this.existingVmUri = options.vmServiceUri ?? deps.config.vmServiceUri;
     this.groupTtlMs = deps.groupTtlMs ?? GROUP_TTL_MS;
+    if (deps.config.bridgeAuthToken) deps.redactor.addSecret(deps.config.bridgeAuthToken);
     this.logs = new LogStore(deps.config.logBufferSize);
     this.bridgeEvents = new BridgeEventRing();
     // Each session gets its own resource directory so one session never lists
@@ -208,7 +231,10 @@ export class FlutterSession extends EventEmitter {
       flutterBin: this.deps.config.flutterBin,
       appDir: this.appDir,
       deviceId: this.deviceId,
-      mode: "debug",
+      mode: this.mode,
+      ...(this.flavor !== undefined ? { flavor: this.flavor } : {}),
+      ...(this.target !== undefined ? { target: this.target } : {}),
+      ...(this.dartDefines.length > 0 ? { dartDefines: this.dartDefines } : {}),
     });
     this.tool = tool;
     tool.on("log", (line: string) => {
@@ -244,7 +270,7 @@ export class FlutterSession extends EventEmitter {
     this.connectedUri = httpUri;
     this.wsUri = wsUri;
     this.inspectorClient = new InspectorClient(vm, this.objects, () => this.isolateId());
-    this.bridgeClient = new BridgeClient(vm, () => this.isolateId());
+    this.bridgeClient = new BridgeClient(vm, () => this.isolateId(), this.deps.config.bridgeAuthToken);
     this.flowRunner = new FlowRunner(this.bridgeClient);
     await vm.listen("Logging");
     await vm.listen("Extension");
@@ -439,6 +465,10 @@ export class FlutterSession extends EventEmitter {
       ...(bridge ? { bridge } : {}),
       appDir: this.appDir,
       ...(this.deviceId ? { deviceId: this.deviceId } : {}),
+      mode: this.mode,
+      ...(this.flavor !== undefined ? { flavor: this.flavor } : {}),
+      ...(this.target !== undefined ? { target: this.target } : {}),
+      ...(this.dartDefines.length > 0 ? { dartDefines: this.dartDefines } : {}),
     };
   }
 

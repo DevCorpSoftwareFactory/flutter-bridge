@@ -128,3 +128,73 @@ describe("allocation tracing tools", () => {
     expect(calls.at(-1)?.params).toEqual({ isolateId: "isolates/1", classId: "classes/cart", enable: false });
   });
 });
+
+describe("mem_instances_of full objects", () => {
+  let fake: FakeVmService;
+  let manager: SessionManager;
+  let client: Client;
+  let tmpDir: string;
+  const instances = Array.from({ length: 25 }, (_, i) => ({ type: "@Instance", id: `objects/${i}`, class: { name: "CartModel" } }));
+
+  beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-mem-instances-"));
+    fake = new FakeVmService(
+      baseVmHandler({
+        getInstances: (params) => ({
+          type: "InstanceSet",
+          totalCount: instances.length,
+          instances: instances.slice(0, Number(params["limit"] ?? 25)),
+        }),
+        getObject: (params) => {
+          const objectId = String(params["objectId"]);
+          if (objectId === "objects/3") throw new Error("id expired");
+          return { type: "Instance", id: objectId, class: { name: "CartModel" }, fields: [] };
+        },
+      }),
+    );
+    const wsUri = await fake.start();
+    const config = loadConfig({ APP_DIR: tmpDir, BRIDGE_RESOURCE_DIR: path.join(tmpDir, "resources") });
+    manager = new SessionManager(config, new Redactor(config.redactPatterns));
+    const server = createServer(manager, config);
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    client = new Client({ name: "mem-instances-test", version: "0.0.1" });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const attached = (await client.callTool({ name: "session_attach", arguments: { vmServiceUri: wsUri } })) as ToolText;
+    expect(attached.isError).toBeFalsy();
+  }, 30000);
+
+  afterAll(async () => {
+    await manager.disposeAll();
+    await fake.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("returns only the instance set when full is absent", async () => {
+    const result = (await client.callTool({ name: "mem_instances_of", arguments: { classId: "classes/cart" } })) as ToolText;
+    expect(result.isError).toBeFalsy();
+    expect(fake.calls.filter((c) => c.method === "getObject")).toHaveLength(0);
+  });
+
+  it("fetches up to 20 full objects and reports failures and truncation", async () => {
+    const result = (await client.callTool({
+      name: "mem_instances_of",
+      arguments: { classId: "classes/cart", limit: 25, full: true },
+    })) as ToolText;
+    expect(result.isError).toBeFalsy();
+    const data = jsonOf<{
+      objects: Array<Record<string, unknown>>;
+      fetched: number;
+      cap: number;
+      truncated?: boolean;
+      failures?: Array<{ id: string; error: string }>;
+    }>(result);
+    expect(data.cap).toBe(20);
+    expect(data.truncated).toBe(true);
+    expect(data.fetched).toBe(19);
+    expect(data.objects).toHaveLength(19);
+    expect(data.failures?.[0]?.id).toBe("objects/3");
+    expect(data.failures?.[0]?.error).toContain("id expired");
+    expect(fake.calls.filter((c) => c.method === "getObject")).toHaveLength(20);
+    expect(textOf(result)).toContain("1 failed");
+  });
+});

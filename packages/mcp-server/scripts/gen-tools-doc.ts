@@ -52,11 +52,15 @@ function typeOf(prop: SchemaProperty | undefined): string {
 }
 
 const groups = new Map<string, Array<{ name: string; description: string; schema: Record<string, SchemaProperty> }>>();
+const withSession: string[] = [];
+const withoutSession: string[] = [];
 for (const tool of tools) {
   const prefix = tool.name.split("_")[0] ?? "other";
   const list = groups.get(prefix) ?? [];
   const schema = ((tool.inputSchema ?? {}) as { properties?: Record<string, SchemaProperty> }).properties ?? {};
+  const acceptsSession = "sessionId" in schema;
   delete schema["sessionId"]; // documented once, globally
+  (acceptsSession ? withSession : withoutSession).push(tool.name);
   list.push({ name: tool.name, description: tool.description ?? "", schema });
   groups.set(prefix, list);
 }
@@ -68,8 +72,18 @@ lines.push("Generated from the running server (`npm run docs:tools`); do not edi
 lines.push("");
 lines.push(`**${tools.length} tools** across ${groups.size} families.`);
 lines.push("");
-lines.push("Every tool accepts an optional `sessionId` argument that targets a specific session");
-lines.push("(defaults to the most recently active one), so it is omitted from each table below.");
+lines.push(
+  `Tools that operate on a session accept an optional \`sessionId\` argument that targets a`,
+);
+lines.push("specific session (defaults to the most recently active one), so it is omitted from");
+lines.push("each table below.");
+lines.push("");
+lines.push(
+  `The ${withoutSession.length} global tools do not accept \`sessionId\`: ${withoutSession
+    .sort()
+    .map((name) => `\`${name}\``)
+    .join(", ")}.`,
+);
 lines.push("");
 
 const GROUP_TITLES: Record<string, string> = {

@@ -28,6 +28,7 @@ class FlutterBridgeConfig {
     this.maxObjectGroups = 200,
     this.allowStateWrite = false,
     this.redactPatterns,
+    this.authToken,
     this.appName,
     this.packageName,
     this.version,
@@ -45,6 +46,11 @@ class FlutterBridgeConfig {
 
   /// Extra redaction regexes for logs and captured network data.
   List<String>? redactPatterns;
+
+  /// Optional shared secret. When set, every op must carry the same value in
+  /// the payload's `token` field or it fails with `UNAUTHORIZED`. Defense in
+  /// depth on a shared machine; the VM service itself stays loopback-only.
+  String? authToken;
 
   String? appName;
   String? packageName;
@@ -169,7 +175,7 @@ class FlutterBridge {
     // UI interaction ops are debug-gated, so the capability is only advertised
     // when they can actually run.
     if (kDebugMode) capabilities.add('ui');
-    final registrar = ExtensionRegistrar(capabilities: capabilities);
+    final registrar = ExtensionRegistrar(capabilities: capabilities, authToken: config.authToken);
     _registrar = registrar;
 
     _registerCoreOps(registrar, ui, objects, logs);

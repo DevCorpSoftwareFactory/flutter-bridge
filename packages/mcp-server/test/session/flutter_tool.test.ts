@@ -73,6 +73,47 @@ describe("FlutterTool machine protocol", () => {
     }
   });
 
+  it("passes mode, flavor, dart-defines and the entrypoint to flutter run", async () => {
+    const bin = await new FakeFlutterBin().create();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fake-flutter-argv-"));
+    const argvFile = path.join(dir, "argv.json");
+    const previous = process.env.FAKE_FLUTTER_ARGV;
+    process.env.FAKE_FLUTTER_ARGV = argvFile;
+    try {
+      tool = new FlutterTool({
+        flutterBin: bin,
+        appDir: process.cwd(),
+        deviceId: "windows",
+        mode: "profile",
+        flavor: "prod",
+        dartDefines: ["API=1", "GREETING=hi there"],
+        target: "lib/main_dev.dart",
+      });
+      await tool.start(15000);
+      const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[];
+      expect(argv).toEqual([
+        "run",
+        "--machine",
+        "--no-version-check",
+        "-d",
+        "windows",
+        "--profile",
+        "--flavor",
+        "prod",
+        "-t",
+        "lib/main_dev.dart",
+        "--dart-define",
+        "API=1",
+        "--dart-define",
+        "GREETING=hi there",
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env.FAKE_FLUTTER_ARGV;
+      else process.env.FAKE_FLUTTER_ARGV = previous;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("emits an app.stop diagnostic instead of throwing when the app rejects it", async () => {
     const bin = await new FakeFlutterBin().create({ failAppStop: true });
     tool = new FlutterTool({ flutterBin: bin, appDir: process.cwd() });

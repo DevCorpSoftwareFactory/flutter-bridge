@@ -16,6 +16,7 @@ function compilePattern(pattern: string): RegExp {
 
 export class Redactor {
   private readonly patterns: RegExp[];
+  private readonly secrets = new Set<string>();
 
   constructor(patterns: string[]) {
     this.patterns = patterns.map((p) => compilePattern(p));
@@ -31,6 +32,19 @@ export class Redactor {
     // half-updated.
     const compiled = patterns.map((p) => compilePattern(p));
     this.patterns.push(...compiled);
+  }
+
+  /**
+   * Redacts one literal secret (the bridge auth token) wherever it appears.
+   * The value is escaped, so tokens with regex metacharacters are matched
+   * literally, and duplicates are ignored.
+   */
+  addSecret(secret: string): void {
+    if (secret.length === 0) return;
+    const escaped = secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (this.secrets.has(secret)) return;
+    this.secrets.add(secret);
+    this.patterns.push(new RegExp(escaped, "g"));
   }
 
   redactText(text: string): string {

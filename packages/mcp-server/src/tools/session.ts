@@ -58,13 +58,17 @@ export function registerSessionTools(server: McpServer, manager: SessionManager,
     {
       title: "Launch the Flutter app",
       description:
-        "Starts the app with `flutter run --machine`, discovers the VM service URI and connects. Creates a new session unless one is already running.",
+        "Starts the app with `flutter run --machine` (device, mode, flavor, dart-defines and entrypoint), discovers the VM service URI and connects. Creates a new session unless one is already running. Profile mode is read-only: UI, actions and state writes are debug-gated.",
       inputSchema: {
-        deviceId: z.string().optional().describe("Target device id from session_devices"),
-        appDir: z.string().optional().describe("Override the app directory (default: APP_DIR or cwd)"),
+        deviceId: z.string().min(1).optional().describe("Target device id from session_devices"),
+        appDir: z.string().min(1).optional().describe("Override the app directory (default: APP_DIR or cwd)"),
+        mode: z.enum(["debug", "profile"]).optional().describe("Build mode (default: debug); profile disables mutating bridge ops"),
+        flavor: z.string().min(1).optional().describe("Android/iOS build flavor (`--flavor`)"),
+        dartDefines: z.array(z.string().min(1)).optional().describe("`--dart-define KEY=VALUE` entries, in order"),
+        target: z.string().min(1).optional().describe("Entrypoint file (`-t`), e.g. lib/main_dev.dart"),
       },
     },
-    async ({ deviceId, appDir }) => {
+    async ({ deviceId, appDir, mode, flavor, dartDefines, target }) => {
       let warnings: string[] = [];
       try {
         const existing = manager.active();
@@ -73,7 +77,14 @@ export function registerSessionTools(server: McpServer, manager: SessionManager,
             sessionId: existing.id,
           });
         }
-        const session = manager.create({ ...(deviceId ? { deviceId } : {}), ...(appDir ? { appDir } : {}) });
+        const session = manager.create({
+          ...(deviceId ? { deviceId } : {}),
+          ...(appDir ? { appDir } : {}),
+          ...(mode ? { mode } : {}),
+          ...(flavor ? { flavor } : {}),
+          ...(dartDefines ? { dartDefines } : {}),
+          ...(target ? { target } : {}),
+        });
         try {
           await session.launch();
         } catch (err) {

@@ -290,3 +290,37 @@ describe("new bridge tools", () => {
     expect(textOf(conflict)).toContain("BAD_REQUEST");
   });
 });
+
+describe("bridge auth token (server side)", () => {
+  let harness: Harness;
+  const token = "e2e-token-abc.123";
+
+  beforeAll(async () => {
+    harness = await startHarness(new FakeBridgeApp(), { BRIDGE_AUTH_TOKEN: token });
+  }, 30000);
+
+  afterAll(async () => {
+    await harness.dispose();
+  });
+
+  it("includes the token in every bridge payload", async () => {
+    await harness.session.bridge.ping();
+    await harness.session.bridge.call("ui.lifecycle");
+    const ping = harness.fake.calls.find((c) => c.method === "ext.flutter.bridge.core.ping");
+    const lifecycle = harness.fake.calls.find((c) => c.method === "ext.flutter.bridge.ui.lifecycle");
+    expect(JSON.parse(String(ping!.params["payload"]))["token"]).toBe(token);
+    expect(JSON.parse(String(lifecycle!.params["payload"]))["token"]).toBe(token);
+  });
+
+  it("never writes the token to the session log buffer", async () => {
+    // The session registers BRIDGE_AUTH_TOKEN as a literal secret on the
+    // shared redactor, and bridge calls never log their payload.
+    expect(harness.redactor.redactText(`token=${token}`)).toBe("token=<redacted>");
+    harness.session.logs.add({
+      level: "info",
+      tag: "test",
+      message: harness.redactor.redactText(`payload contains ${token}`),
+    });
+    expect(harness.session.logs.query({}).entries.filter((entry) => entry.message.includes(token))).toHaveLength(0);
+  });
+});

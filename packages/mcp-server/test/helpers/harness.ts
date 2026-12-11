@@ -47,13 +47,14 @@ export interface Harness {
  * Boots an MCP server over an in-memory transport, backed by a fake VM service
  * and the in-memory bridge app, then attaches the session.
  */
-export async function startHarness(app: FakeBridgeApp): Promise<Harness> {
+export async function startHarness(app: FakeBridgeApp, env: Record<string, string> = {}): Promise<Harness> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-bridge-"));
   const fake = new FakeVmService(bridgeVmHandler(app));
   const wsUri = await fake.start();
   const config = loadConfig({
     APP_DIR: tmpDir,
     BRIDGE_RESOURCE_DIR: path.join(tmpDir, "resources"),
+    ...env,
   });
   const redactor = new Redactor(config.redactPatterns);
   const manager = new SessionManager(config, redactor);

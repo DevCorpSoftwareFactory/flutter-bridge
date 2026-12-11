@@ -1,10 +1,13 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SessionManager } from "../session/manager.js";
-import { asBridgeError } from "../util/errors.js";
+import { asBridgeError, errorMessage } from "../util/errors.js";
 import { errorResult, jsonResult, textResult } from "./result.js";
 
 const sessionId = z.string().optional().describe("Target session id (defaults to the most recently active session)");
+
+/** Upper bound on full objects fetched by one `mem_instances_of` call. */
+const FULL_INSTANCE_CAP = 20;
 
 export function registerMemoryTools(server: McpServer, manager: SessionManager): void {
   server.registerTool(
@@ -80,20 +83,55 @@ export function registerMemoryTools(server: McpServer, manager: SessionManager):
     "mem_instances_of",
     {
       title: "Instances of a class",
-      description: "Lists live instances of a class from mem_classes (optionally fetching the full object of each instance).",
+      description:
+        "Lists live instances of a class from mem_classes. With `full: true` it also fetches each instance's full object with getObject, capped at 20 objects per call.",
       inputSchema: {
         classId: z.string().describe("Class id from mem_classes"),
         limit: z.number().int().positive().optional(),
+        full: z
+          .boolean()
+          .optional()
+          .describe("Fetch the full object of each instance (getObject), capped at 20 instances"),
         sessionId,
       },
     },
-    async ({ classId, limit, sessionId: id }) => {
+    async ({ classId, limit, full, sessionId: id }) => {
       try {
         const session = manager.get(id);
         const vm = session.vmClient;
         const isolateId = await session.isolateId();
-        const res = await vm.call("getInstances", { isolateId, objectId: classId, limit: limit ?? 20 });
-        return jsonResult(res, "Instances");
+        const res = await vm.call<Record<string, unknown>>("getInstances", {
+          isolateId,
+          objectId: classId,
+          limit: limit ?? 20,
+        });
+        if (!full) return jsonResult(res, "Instances");
+        const instances = Array.isArray(res["instances"]) ? (res["instances"] as Array<Record<string, unknown>>) : [];
+        const fetched = instances.slice(0, FULL_INSTANCE_CAP);
+        const objects: Array<Record<string, unknown>> = [];
+        const failures: Array<{ id: string; error: string }> = [];
+        for (const instance of fetched) {
+          const objectId = typeof instance["id"] === "string" ? instance["id"] : "";
+          if (objectId.length === 0) continue;
+          try {
+            objects.push(await vm.call<Record<string, unknown>>("getObject", { isolateId, objectId }));
+          } catch (error) {
+            // One unreadable instance must not abort the others, and the
+            // caller has to see which id failed and why.
+            failures.push({ id: objectId, error: errorMessage(error) });
+          }
+        }
+        return jsonResult(
+          {
+            ...res,
+            objects,
+            fetched: objects.length,
+            cap: FULL_INSTANCE_CAP,
+            ...(instances.length > FULL_INSTANCE_CAP ? { truncated: true } : {}),
+            ...(failures.length > 0 ? { failures } : {}),
+          },
+          `Instances: ${objects.length} full object(s) fetched${failures.length > 0 ? `, ${failures.length} failed` : ""}`,
+        );
       } catch (err) {
         const e = asBridgeError(err);
         return errorResult(e.code, e.message);

@@ -4,8 +4,11 @@ Generated from the running server (`npm run docs:tools`); do not edit by hand.
 
 **111 tools** across 17 families.
 
-Every tool accepts an optional `sessionId` argument that targets a specific session
-(defaults to the most recently active one), so it is omitted from each table below.
+Tools that operate on a session accept an optional `sessionId` argument that targets a
+specific session (defaults to the most recently active one), so it is omitted from
+each table below.
+
+The 4 global tools do not accept `sessionId`: `session_attach`, `session_devices`, `session_launch`, `session_list`.
 
 ## Actions (bridge)
 
@@ -92,7 +95,7 @@ Evaluates a Dart expression in the currently paused frame (or at top level when 
 
 ### `debug_instances`
 
-Lists live instances of a class (getInstances). Find classes by name with `class: 'CartModel'` after listing classes via the library id, or pass classId directly.
+Lists live instances of a class (getInstances). Find classes by name with `className: 'CartModel'` after listing classes via the library id, or pass classId directly.
 
 | Parameter | Type | Description |
 |---|---|---|
@@ -374,7 +377,7 @@ _No parameters._
 
 ### `inspect_set_layout`
 
-Changes flex layout properties of a node at runtime (as the DevTools Layout Explorer does): fit, flex factor, main/cross axis alignment. Debug-only visual mutation; hot reload/restart restores the code defaults.
+Changes flex layout properties of a node at runtime (as the DevTools Layout Explorer does): fit, flex factor, main/cross axis alignment. mainAxisAlignment and crossAxisAlignment must be provided together (one alone is rejected with BAD_REQUEST). Debug-only visual mutation; hot reload/restart restores the code defaults.
 
 | Parameter | Type | Description |
 |---|---|---|
@@ -518,12 +521,13 @@ Lists every object that references a given object (who holds it).
 
 ### `mem_instances_of`
 
-Lists live instances of a class from mem_classes (optionally fetching the full object of each instance).
+Lists live instances of a class from mem_classes. With `full: true` it also fetches each instance's full object with getObject, capped at 20 objects per call.
 
 | Parameter | Type | Description |
 |---|---|---|
 | `classId` | string | Class id from mem_classes |
 | `limit` | integer |  |
+| `full` | boolean | Fetch the full object of each instance (getObject), capped at 20 instances |
 
 ### `mem_retaining_path`
 
@@ -662,12 +666,16 @@ _No parameters._
 
 ### `session_launch`
 
-Starts the app with `flutter run --machine`, discovers the VM service URI and connects. Creates a new session unless one is already running.
+Starts the app with `flutter run --machine` (device, mode, flavor, dart-defines and entrypoint), discovers the VM service URI and connects. Creates a new session unless one is already running. Profile mode is read-only: UI, actions and state writes are debug-gated.
 
 | Parameter | Type | Description |
 |---|---|---|
 | `deviceId` | string | Target device id from session_devices |
 | `appDir` | string | Override the app directory (default: APP_DIR or cwd) |
+| `mode` | `debug` | `profile` | Build mode (default: debug); profile disables mutating bridge ops |
+| `flavor` | string | Android/iOS build flavor (`--flavor`) |
+| `dartDefines` | array<string> | `--dart-define KEY=VALUE` entries, in order |
+| `target` | string | Entrypoint file (`-t`), e.g. lib/main_dev.dart |
 
 ### `session_list`
 
@@ -759,7 +767,7 @@ Runs `flutter analyze` and returns the diagnostics.
 
 ### `toolchain_build_size`
 
-Runs a `flutter build --analyze-size` for a target platform and saves the size analysis output (per-symbol sizes) as a resource.
+Runs `flutter build <target> --analyze-size --debug` and saves the raw analyzer output as a text resource. The output is not parsed: there is no app-size data model, so read the saved file for per-symbol sizes.
 
 | Parameter | Type | Description |
 |---|---|---|

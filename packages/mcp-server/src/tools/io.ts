@@ -196,16 +196,18 @@ export function registerToolchainTools(
     });
   };
 
+  const resolveAppDir = (sid?: string): string => (sid === undefined ? config.appDir : manager.get(sid).appDir);
+
   server.registerTool(
     "toolchain_doctor",
     {
       title: "Flutter doctor",
       description: "Runs `flutter doctor -v` in the app directory and returns the report.",
-      inputSchema: {},
+      inputSchema: { sessionId },
     },
-    async () => {
+    async ({ sessionId: id }) => {
       try {
-        const { code, output } = await runFlutter(["doctor", "-v"]);
+        const { code, output } = await runFlutter(["doctor", "-v"], 240000, resolveAppDir(id));
         return textResult(`flutter doctor exited with ${code}`, output);
       } catch (err) {
         const e = asBridgeError(err);
@@ -219,11 +221,11 @@ export function registerToolchainTools(
     {
       title: "Pub get",
       description: "Runs `flutter pub get` in the app directory.",
-      inputSchema: {},
+      inputSchema: { sessionId },
     },
-    async () => {
+    async ({ sessionId: id }) => {
       try {
-        const { code, output } = await runFlutter(["pub", "get"]);
+        const { code, output } = await runFlutter(["pub", "get"], 240000, resolveAppDir(id));
         return textResult(code === 0 ? "pub get done" : `pub get failed (exit ${code})`, output);
       } catch (err) {
         const e = asBridgeError(err);
@@ -237,11 +239,14 @@ export function registerToolchainTools(
     {
       title: "Analyze",
       description: "Runs `flutter analyze` and returns the diagnostics.",
-      inputSchema: { path: z.string().optional().describe("Analyze a sub-path instead of the whole project") },
+      inputSchema: {
+        path: z.string().optional().describe("Analyze a sub-path instead of the whole project"),
+        sessionId,
+      },
     },
-    async ({ path }) => {
+    async ({ path, sessionId: id }) => {
       try {
-        const { code, output } = await runFlutter(["analyze", ...(path ? [path] : [])]);
+        const { code, output } = await runFlutter(["analyze", ...(path ? [path] : [])], 240000, resolveAppDir(id));
         return textResult(code === 0 ? "analyze: no issues" : `analyze found issues (exit ${code})`, output);
       } catch (err) {
         const e = asBridgeError(err);
@@ -255,7 +260,7 @@ export function registerToolchainTools(
     {
       title: "Build with size analysis",
       description:
-        "Runs a `flutter build --analyze-size` for a target platform and saves the size analysis output (per-symbol sizes) as a resource.",
+        "Runs `flutter build <target> --analyze-size --debug` and saves the raw analyzer output as a text resource. The output is not parsed: there is no app-size data model, so read the saved file for per-symbol sizes.",
       inputSchema: {
         target: z.enum(["apk", "appbundle", "ios", "macos", "linux", "windows", "web"]).optional(),
         sessionId,
@@ -286,11 +291,14 @@ export function registerToolchainTools(
     {
       title: "Run integration tests",
       description: "Runs `flutter test integration_test` (or a given file) on the default device and returns the results.",
-      inputSchema: { file: z.string().optional().describe("Specific test file or directory") },
+      inputSchema: {
+        file: z.string().optional().describe("Specific test file or directory"),
+        sessionId,
+      },
     },
-    async ({ file }) => {
+    async ({ file, sessionId: id }) => {
       try {
-        const { code, output } = await runFlutter(["test", file ?? "integration_test"], 600000);
+        const { code, output } = await runFlutter(["test", file ?? "integration_test"], 600000, resolveAppDir(id));
         return textResult(code === 0 ? "integration tests passed" : `integration tests failed (exit ${code})`, output.slice(-8000));
       } catch (err) {
         const e = asBridgeError(err);

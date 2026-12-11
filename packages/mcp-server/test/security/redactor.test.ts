@@ -24,6 +24,14 @@ describe("Redactor", () => {
     expect(((out["list"] as Array<Record<string, unknown>>)[0])?.["apiKey"]).toBe("<redacted>");
   });
 
+  it("redacts a literal secret wherever it appears", () => {
+    const r = new Redactor([]);
+    r.addSecret("tok.en+[1]");
+    expect(r.redactText("payload token=tok.en+[1]&x=1")).toBe("payload token=<redacted>&x=1");
+    // The pattern is literal: a near-miss value is untouched.
+    expect(r.redactText("tokXen+[1]")).toBe("tokXen+[1]");
+  });
+
   it("handles cyclic-free deep structures without touching plain values", () => {
     const r = new Redactor(["(?i)(secret=)\\w+"]);
     expect(r.redactValue({ a: 1, b: true, c: null, d: "secret=abc123" })).toEqual({

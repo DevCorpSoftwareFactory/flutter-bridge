@@ -53,6 +53,17 @@ const failAppStop = ${failAppStop ? "true" : "false"};
 const wsUri = ${JSON.stringify(wsUri)};
 const httpUri = wsUri.replace(/^wss?/, "http").replace(/\\/ws$/, "/");
 
+if (process.env.FAKE_FLUTTER_ARGV) {
+  require("node:fs").writeFileSync(process.env.FAKE_FLUTTER_ARGV, JSON.stringify(process.argv.slice(2)));
+}
+if (process.env.FAKE_FLUTTER_CWD) {
+  require("node:fs").writeFileSync(process.env.FAKE_FLUTTER_CWD, process.cwd());
+}
+if (process.argv.includes("analyze")) {
+  process.stdout.write("Analyzing " + process.cwd() + "...\\nNo issues found!\\n");
+  process.exit(0);
+}
+
 if (process.argv.includes("devices")) {
   const machine = process.argv.includes("--machine");
   process.stdout.write(${JSON.stringify(devicesMode)} === "text" || !machine ? devicesText : devicesJson + "\\n");

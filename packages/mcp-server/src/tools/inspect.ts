@@ -339,7 +339,7 @@ export function registerInspectTools(server: McpServer, manager: SessionManager)
     {
       title: "Edit flex layout live",
       description:
-        "Changes flex layout properties of a node at runtime (as the DevTools Layout Explorer does): fit, flex factor, main/cross axis alignment. Debug-only visual mutation; hot reload/restart restores the code defaults.",
+        "Changes flex layout properties of a node at runtime (as the DevTools Layout Explorer does): fit, flex factor, main/cross axis alignment. mainAxisAlignment and crossAxisAlignment must be provided together (one alone is rejected with BAD_REQUEST). Debug-only visual mutation; hot reload/restart restores the code defaults.",
       inputSchema: {
         id: z.string().describe("Widget node id (valueId from inspect_widget_tree)"),
         flexFit: z.enum(["tight", "loose"]).optional(),

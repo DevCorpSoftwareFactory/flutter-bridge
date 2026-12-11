@@ -40,22 +40,27 @@ function bridgeHandler(ok: boolean) {
   });
 }
 
-async function connect(handler = bridgeHandler(true)): Promise<{ bridge: BridgeClient; inspector: InspectorClient; objects: ObjectTracker }> {
+async function connect(
+  handler = bridgeHandler(true),
+  authToken?: string,
+): Promise<{ bridge: BridgeClient; inspector: InspectorClient; objects: ObjectTracker }> {
   fake = new FakeVmService(handler);
   const uri = await fake.start();
   client = new VmClient(uri);
   await client.connect();
   const isolate = async () => "isolates/1";
-  return { bridge: new BridgeClient(client, isolate), inspector: new InspectorClient(client, new ObjectTracker(), isolate), objects: new ObjectTracker() };
+  return { bridge: new BridgeClient(client, isolate, authToken), inspector: new InspectorClient(client, new ObjectTracker(), isolate), objects: new ObjectTracker() };
 }
 
 describe("BridgeClient", () => {
   it("performs the handshake and caches capabilities", async () => {
     const { bridge } = await connect();
-    expect(await bridge.isAvailable()).toBe(true);
-    const ping = await bridge.ping();
-    expect(ping.protocol).toBe("1.0.0");
-    expect(ping.capabilities).toContain("ui");
+    const first = await bridge.ping();
+    expect(first.protocol).toBe("1.0.0");
+    expect(first.capabilities).toContain("ui");
+    // A second ping is served from the cache (no extra RPC).
+    await bridge.ping();
+    expect(fake!.calls.filter((c) => c.method === "ext.flutter.bridge.core.ping")).toHaveLength(1);
   });
 
   it("sends args as a JSON payload and decodes the envelope", async () => {
@@ -79,6 +84,39 @@ describe("BridgeClient", () => {
     const { bridge } = await connect();
     await expect(bridge.requireCapability("flows")).rejects.toThrow(/capability 'flows'/);
     await expect(bridge.requireCapability("ui")).resolves.toBeUndefined();
+  });
+
+  it("sends the configured auth token in every payload", async () => {
+    const { bridge } = await connect(bridgeHandler(true), "s3cret-token");
+    await bridge.ping();
+    await bridge.call("ui.tap", { target: { by: "text", value: "Go" } });
+    const ping = fake!.calls.find((c) => c.method === "ext.flutter.bridge.core.ping");
+    const tap = fake!.calls.find((c) => c.method === "ext.flutter.bridge.ui.tap");
+    expect(JSON.parse(String(ping!.params["payload"]))["token"]).toBe("s3cret-token");
+    expect(JSON.parse(String(tap!.params["payload"]))["token"]).toBe("s3cret-token");
+  });
+
+  it("omits the token field when no token is configured", async () => {
+    const { bridge } = await connect();
+    await bridge.ping();
+    const ping = fake!.calls.find((c) => c.method === "ext.flutter.bridge.core.ping");
+    expect(JSON.parse(String(ping!.params["payload"]))).not.toHaveProperty("token");
+  });
+
+  it("never lets the auth token reach an error message", async () => {
+    const token = "leak-me-123";
+    const { bridge } = await connect(
+      baseVmHandler({
+        "ext.flutter.bridge.ui.tap": () => {
+          throw new Error(`rejected payload {"token":"${token}"}`);
+        },
+      }),
+      token,
+    );
+    const failure = await bridge.call("ui.tap", { target: { by: "text", value: "Go" } }).catch((err: Error) => err);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).not.toContain(token);
+    expect((failure as Error).message).toContain("<redacted>");
   });
 });
 

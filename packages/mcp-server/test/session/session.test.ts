@@ -64,6 +64,33 @@ describe("session VM service URI", () => {
       await manager.disposeAll();
     }
   });
+
+  it("carries launch options (mode, flavor, dartDefines, target) into the session", async () => {
+    const config = makeConfig();
+    const manager = new SessionManager(config, new Redactor(config.redactPatterns));
+    const created = manager.create({
+      mode: "profile",
+      flavor: "prod",
+      dartDefines: ["API_BASE=https://example.test", "FEATURE=on"],
+      target: "lib/main_dev.dart",
+    });
+    try {
+      const status = await created.status();
+      expect(status.mode).toBe("profile");
+      expect(status.flavor).toBe("prod");
+      expect(status.target).toBe("lib/main_dev.dart");
+      expect(status.dartDefines).toEqual(["API_BASE=https://example.test", "FEATURE=on"]);
+      // Debug is the default and does not add flags.
+      const debug = manager.create({});
+      const debugStatus = await debug.status();
+      expect(debugStatus.mode).toBe("debug");
+      expect(debugStatus.flavor).toBeUndefined();
+      expect(debugStatus.target).toBeUndefined();
+      expect(debugStatus.dartDefines).toBeUndefined();
+    } finally {
+      await manager.disposeAll();
+    }
+  });
 });
 
 describe("inspector group TTL", () => {

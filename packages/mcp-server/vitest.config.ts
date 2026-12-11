@@ -6,5 +6,11 @@ export default defineConfig({
     environment: "node",
     testTimeout: 20000,
     hookTimeout: 20000,
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "lcov"],
+      include: ["src/**/*.ts"],
+      exclude: ["scripts/**", "node_modules/**", "dist/**", "test/**"],
+    },
   },
 });

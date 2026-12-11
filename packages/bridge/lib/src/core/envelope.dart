@@ -13,6 +13,7 @@ abstract final class BridgeErrorCode {
   static const conflict = 'CONFLICT';
   static const unsupported = 'UNSUPPORTED';
   static const disabled = 'DISABLED';
+  static const unauthorized = 'UNAUTHORIZED';
   static const targetAmbiguous = 'TARGET_AMBIGUOUS';
   static const timeout = 'TIMEOUT';
   static const expectationFailed = 'EXPECTATION_FAILED';
