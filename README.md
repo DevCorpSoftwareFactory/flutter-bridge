@@ -300,6 +300,16 @@ flutter-bridge/
 - **Screenshot pixel redaction** is not implemented.
 - **DevTools extension panel** (optional phase) was not built.
 
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup,
+project conventions (no silent catches, lossless pagination, generated docs),
+how to add a tool or a bridge operation, and the PR checklist.
+
+- Security reports: [SECURITY.md](SECURITY.md) (private advisories only).
+- Roadmap and known gaps: [ROADMAP.md](ROADMAP.md).
+- Release process: [docs/RELEASING.md](docs/RELEASING.md).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
