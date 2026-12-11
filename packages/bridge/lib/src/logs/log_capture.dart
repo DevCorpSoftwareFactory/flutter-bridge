@@ -153,6 +153,18 @@ class LogCapture {
     return cleared;
   }
 
+  /// Sequence ids of the entries captured after [afterSeq], oldest first,
+  /// capped to the newest [limit]. Flow steps use it to report exactly which
+  /// log entries they produced.
+  List<int> seqsSince(int afterSeq, {int limit = 100}) {
+    final seqs = <int>[
+      for (final entry in _entries)
+        if (entry.seq > afterSeq) entry.seq,
+    ];
+    if (limit > 0 && seqs.length > limit) return seqs.sublist(seqs.length - limit);
+    return seqs;
+  }
+
   List<BridgeLogEntry> query({
     int? sinceSeq,
     String? level,

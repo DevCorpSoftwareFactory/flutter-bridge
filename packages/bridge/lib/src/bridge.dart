@@ -194,6 +194,7 @@ class FlutterBridge {
         events: events,
         logs: logs,
         screen: screen,
+        objects: objects,
         state: state,
         actions: actions,
         allowStateWrite: () => config.allowStateWrite && kDebugMode,

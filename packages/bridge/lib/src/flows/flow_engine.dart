@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import '../actions/action_registry.dart';
 import '../core/envelope.dart';
 import '../core/event_bus.dart';
+import '../core/object_store.dart';
 import '../core/registrar.dart';
 import '../logs/log_capture.dart';
 import '../screen/screen_capture.dart';
@@ -50,29 +51,50 @@ class FlowStepResult {
 }
 
 class FlowRun {
-  FlowRun({required this.id, required this.definition, required this.params});
+  FlowRun({
+    required this.id,
+    required this.definition,
+    required this.params,
+    required this.steps,
+    this.group,
+  });
 
   final String id;
   final FlowDefinition definition;
+
+  /// Params supplied to `flows.run`, used to resolve `{{name}}` placeholders.
   final Map<String, dynamic> params;
+
+  /// The definition's steps with params substituted; this is what is executed
+  /// and reported back, so a result shows the real values.
+  final List<FlowStep> steps;
+
+  /// Optional caller group (`flows.run { group }`), attached to the run, every
+  /// flow event, the timeline tag and the result.
+  final String? group;
+
   final DateTime startedAt = DateTime.now();
   DateTime? finishedAt;
   String status = 'running'; // running | passed | failed | cancelled
   int currentStep = 0;
   bool cancelRequested = false;
-  final List<FlowStepResult> steps = <FlowStepResult>[];
-  final Map<String, String> screenshots = <String, String>{};
+  final List<FlowStepResult> results = <FlowStepResult>[];
+
+  /// Label → `{ $ref, $type }` produced during this run. Screenshot bytes live
+  /// in the ObjectStore group `flow_<runId>`, never inline in a result.
+  final Map<String, Map<String, dynamic>> screenshots = <String, Map<String, dynamic>>{};
 
   Map<String, dynamic> toJson({bool includeScreenshots = false}) => <String, dynamic>{
         'runId': id,
         'name': definition.name,
+        if (group != null) 'group': group,
         'status': status,
         'startedAt': startedAt.toUtc().toIso8601String(),
         if (finishedAt != null) 'finishedAt': finishedAt!.toUtc().toIso8601String(),
         'currentStep': currentStep,
-        'total': definition.steps.length,
-        'steps': [for (final s in steps) s.toJson()],
-        if (includeScreenshots) 'screenshots': screenshots,
+        'total': steps.length,
+        'steps': [for (final s in results) s.toJson()],
+        if (includeScreenshots && screenshots.isNotEmpty) 'screenshots': screenshots,
       };
 }
 
@@ -85,9 +107,12 @@ class FlowEngine {
     required this.events,
     required this.logs,
     required this.screen,
+    required this.objects,
     this.state,
     this.actions,
     required this.allowStateWrite,
+    this.maxScreenshots = 10,
+    this.onEvent,
   });
 
   final FlowRegistry registry;
@@ -95,9 +120,18 @@ class FlowEngine {
   final EventBus events;
   final LogCapture logs;
   final ScreenCapture screen;
+  final ObjectStore objects;
   final StateRegistry? state;
   final ActionRegistry? actions;
   final bool Function() allowStateWrite;
+
+  /// Upper bound on screenshots stored per run, so a long flow cannot exhaust
+  /// the object store. Further captures are skipped and logged as a warning.
+  final int maxScreenshots;
+
+  /// Optional observer for flow push events, called in addition to the event
+  /// bus. Apps use it to mirror progress; tests use it to assert the events.
+  final void Function(String type, Map<String, dynamic> payload)? onEvent;
 
   final Map<String, FlowRun> _runs = <String, FlowRun>{};
   int _ids = 0;
@@ -118,12 +152,25 @@ class FlowEngine {
     if (_runs.values.where((r) => r.status == 'running').length >= 5) {
       throw BridgeException(BridgeErrorCode.conflict, 'too many flows running (max 5); wait or cancel one');
     }
+    final resolvedParams = params ?? <String, dynamic>{};
+    // Placeholders are resolved before the run exists so a typo fails fast
+    // with BAD_REQUEST instead of halfway through the flow.
+    final steps = _resolveSteps(definition, resolvedParams);
     final id = 'flow_${++_ids}';
-    final run = FlowRun(id: id, definition: definition, params: params ?? <String, dynamic>{});
+    final run = FlowRun(
+      id: id,
+      definition: definition,
+      params: resolvedParams,
+      steps: steps,
+      group: group == null || group.isEmpty ? null : group,
+    );
     _runs[id] = run;
     final finished = _runs.entries.where((e) => e.value.status != 'running').map((e) => e.key).toList();
     while (_runs.length > maxKeptRuns && finished.isNotEmpty) {
-      _runs.remove(finished.removeAt(0));
+      final evicted = finished.removeAt(0);
+      _runs.remove(evicted);
+      // Screenshot bytes are only reachable through the run: release them.
+      objects.disposeGroup(evicted);
     }
     // The caller of flows.run is implicitly subscribed to this run's events.
     events.setWatching('flow', true);
@@ -139,66 +186,205 @@ class FlowEngine {
   }
 
   Future<void> _execute(FlowRun run) async {
-    final steps = run.definition.steps;
-    for (var i = 0; i < steps.length; i++) {
+    for (var i = 0; i < run.steps.length; i++) {
       if (run.cancelRequested) {
         run.status = 'cancelled';
         break;
       }
       run.currentStep = i;
-      final step = steps[i];
+      final step = run.steps[i];
       final stopwatch = Stopwatch()..start();
       final logStart = logs.nextSeq;
-      developer.Timeline.startSync(
-        'flutter-bridge flow=${run.definition.name} step=$i ${step.type}',
-      );
+      developer.Timeline.startSync(timelineTagFor(run, i));
       try {
         final screenshot = await _runStep(run, step);
         stopwatch.stop();
-        run.steps.add(FlowStepResult(
+        run.results.add(FlowStepResult(
           index: i,
           type: step.type,
           args: step.args,
           status: 'passed',
           durationMs: stopwatch.elapsedMilliseconds,
           screenshot: screenshot,
-          logs: _logRange(logStart),
+          logs: logs.seqsSince(logStart),
         ));
       } catch (error) {
         stopwatch.stop();
         final be = error is BridgeException ? error : BridgeException(BridgeErrorCode.internal, error.toString());
-        run.steps.add(FlowStepResult(
+        // A failed step leaves a screenshot behind when capture is possible.
+        // A capture failure is logged and never masks the step's own error.
+        final shotLabel = await _captureFailureScreenshot(run, i);
+        run.results.add(FlowStepResult(
           index: i,
           type: step.type,
           args: step.args,
           status: 'failed',
           durationMs: stopwatch.elapsedMilliseconds,
           error: <String, dynamic>{'code': be.code, 'message': be.message, if (be.details != null) 'details': be.details},
-          logs: _logRange(logStart),
+          screenshot: shotLabel,
+          logs: logs.seqsSince(logStart),
         ));
         run.status = 'failed';
-        events.emit('flow', <String, dynamic>{'runId': run.id, 'status': 'failed', 'step': i}, force: true);
+        _emitFlowEvent(run, <String, dynamic>{'runId': run.id, 'status': 'failed', 'step': i});
         break;
       } finally {
         developer.Timeline.finishSync();
       }
-      events.emit(
-        'flow',
-        <String, dynamic>{'runId': run.id, 'status': 'running', 'step': i, 'stepStatus': run.steps.last.status},
-        force: true,
+      _emitFlowEvent(
+        run,
+        <String, dynamic>{'runId': run.id, 'status': 'running', 'step': i, 'stepStatus': run.results.last.status},
       );
     }
     if (run.status == 'running') run.status = 'passed';
     run.finishedAt = DateTime.now();
     events.setWatching('flow', false);
-    events.emit('flow', <String, dynamic>{'runId': run.id, 'status': run.status}, force: true);
+    _emitFlowEvent(run, <String, dynamic>{'runId': run.id, 'status': run.status});
   }
 
-  List<int> _logRange(int startSeqExclusive) {
-    final end = logs.nextSeq;
-    if (end <= startSeqExclusive) return const <int>[];
-    // Seq range of log entries produced during the step: [start+1, end].
-    return <int>[startSeqExclusive + 1, end];
+  /// VM timeline tag for a step: `perf_cpu_profile` filters samples by flow
+  /// (and group) with it.
+  @visibleForTesting
+  String timelineTagFor(FlowRun run, int index) {
+    final group = run.group;
+    final label = group == null ? '' : ' group=$group';
+    return 'flutter-bridge flow=${run.definition.name}$label step=$index ${run.steps[index].type}';
+  }
+
+  void _emitFlowEvent(FlowRun run, Map<String, dynamic> payload) {
+    final event = <String, dynamic>{...payload, if (run.group != null) 'group': run.group};
+    onEvent?.call('flow', event);
+    events.emit('flow', event, force: true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Params
+  // ---------------------------------------------------------------------------
+
+  static final RegExp _paramPattern = RegExp(r'\{\{\s*([\w.-]+)\s*\}\}');
+
+  /// Resolves `{{param}}` placeholders in every step argument. Unknown params
+  /// collect into one BAD_REQUEST naming the flow and the missing params.
+  List<FlowStep> _resolveSteps(FlowDefinition definition, Map<String, dynamic> params) {
+    final missing = <String>{};
+    final steps = <FlowStep>[];
+    for (final step in definition.steps) {
+      final resolved = _substitute(step.args, params, missing);
+      steps.add(FlowStep(step.type, resolved is Map<String, dynamic> ? resolved : <String, dynamic>{}));
+    }
+    if (missing.isNotEmpty) {
+      final names = missing.toList()..sort();
+      throw BridgeException(
+        BridgeErrorCode.badRequest,
+        "flow '${definition.name}' is missing required param(s): ${names.join(', ')}",
+        <String, dynamic>{'flow': definition.name, 'missing': names},
+      );
+    }
+    return steps;
+  }
+
+  Object? _substitute(Object? value, Map<String, dynamic> params, Set<String> missing) {
+    if (value is String) return _substituteString(value, params, missing);
+    if (value is Map) {
+      return <String, dynamic>{
+        for (final entry in value.entries)
+          _substituteString(entry.key.toString(), params, missing).toString(): _substitute(entry.value, params, missing),
+      };
+    }
+    if (value is List) return <Object?>[for (final item in value) _substitute(item, params, missing)];
+    return value;
+  }
+
+  Object? _substituteString(String input, Map<String, dynamic> params, Set<String> missing) {
+    final matches = _paramPattern.allMatches(input).toList();
+    if (matches.isEmpty) return input;
+    // A lone placeholder keeps the param's type so numbers, lists and maps
+    // can be substituted into `expect_state` / `set_state` values.
+    if (matches.length == 1 && matches.single.start == 0 && matches.single.end == input.length) {
+      final name = matches.single.group(1)!;
+      if (!params.containsKey(name)) {
+        missing.add(name);
+        return input;
+      }
+      return params[name];
+    }
+    final buffer = StringBuffer();
+    var cursor = 0;
+    for (final match in matches) {
+      buffer.write(input.substring(cursor, match.start));
+      final name = match.group(1)!;
+      if (params.containsKey(name)) {
+        buffer.write(_stringifyParam(params[name]));
+      } else {
+        missing.add(name);
+        buffer.write(match.group(0));
+      }
+      cursor = match.end;
+    }
+    buffer.write(input.substring(cursor));
+    return buffer.toString();
+  }
+
+  String _stringifyParam(Object? value) {
+    if (value == null) return '';
+    if (value is String) return value;
+    if (value is num || value is bool) return value.toString();
+    return jsonEncode(value);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Screenshots
+  // ---------------------------------------------------------------------------
+
+  /// Captures the screen and stores it under the run's object group. Throws
+  /// when the capture fails so an explicit `screenshot` step fails with it;
+  /// returns null (and logs a warning) when the per-run cap is reached.
+  Future<String?> _storeScreenshot(
+    FlowRun run,
+    String label,
+    String reason, {
+    double? maxPixelRatio,
+  }) async {
+    final existing = run.screenshots[label];
+    if (existing == null && run.screenshots.length >= maxScreenshots) {
+      logs.add(
+        BridgeLogLevel.warn,
+        'flow',
+        "screenshot cap reached ($maxScreenshots) for ${run.id}; skipped '$label' ($reason)",
+      );
+      return null;
+    }
+    final shot = await screen.capture(maxPixelRatio: maxPixelRatio);
+    final encoded = shot['base64'];
+    if (encoded is! String || encoded.isEmpty) {
+      throw BridgeException(BridgeErrorCode.internal, 'screen capture returned no image data');
+    }
+    // Reusing a label replaces the previous image; release it so the run's
+    // object group does not keep an unreachable copy.
+    final previous = existing?['\$ref'];
+    if (previous is String) objects.dispose(<String>[previous], group: run.id);
+    run.screenshots[label] = objects.store(base64Decode(encoded), group: run.id);
+    return label;
+  }
+
+  /// Best-effort screenshot of a failed step: a capture failure is logged and
+  /// the step keeps its original error.
+  Future<String?> _captureFailureScreenshot(FlowRun run, int index) async {
+    final label = _uniqueLabel(run, 'failed_$index');
+    try {
+      return await _storeScreenshot(run, label, 'step $index failed');
+    } catch (error) {
+      logs.add(BridgeLogLevel.warn, 'flow', "could not capture screenshot '$label' (step $index failed): $error");
+      return null;
+    }
+  }
+
+  String _uniqueLabel(FlowRun run, String base) {
+    if (!run.screenshots.containsKey(base)) return base;
+    var suffix = 2;
+    while (run.screenshots.containsKey('${base}_$suffix')) {
+      suffix++;
+    }
+    return '${base}_$suffix';
   }
 
   Future<String?> _runStep(FlowRun run, FlowStep step) async {
@@ -265,10 +451,13 @@ class FlowEngine {
         _requireState('snapshot').snapshot((a['label'] ?? 'snap_${DateTime.now().millisecondsSinceEpoch}').toString());
         return null;
       case 'screenshot':
-        final shot = await screen.capture(maxPixelRatio: (a['maxPixelRatio'] as num?)?.toDouble());
         final label = (a['label'] ?? 'shot_${run.screenshots.length + 1}').toString();
-        run.screenshots[label] = shot['base64'] as String;
-        return label;
+        return _storeScreenshot(
+          run,
+          label,
+          'screenshot step',
+          maxPixelRatio: (a['maxPixelRatio'] as num?)?.toDouble(),
+        );
       case 'log':
         logs.add(
           BridgeLogLevel.values.firstWhere(
@@ -289,10 +478,13 @@ class FlowEngine {
 
   UiTarget _target(Map<String, dynamic> a) {
     if (a['by'] != null) return UiTarget.fromJson(a);
-    for (final selector in const ['text', 'key', 'semantics', 'type', 'inspectorId', 'offset']) {
+    // `widget` is the documented alias for a widget-type selector and wins
+    // over `text` in `expect: { widget: CartBadge, text: "1" }`, where `text`
+    // is the assertion and not the selector.
+    for (final selector in const ['widget', 'text', 'key', 'semantics', 'type', 'inspectorId', 'offset']) {
       if (a[selector] != null) {
         return UiTarget(
-          by: selector,
+          by: selector == 'widget' ? 'type' : selector,
           value: a[selector].toString(),
           index: (a['index'] as num?)?.toInt(),
           exact: a['exact'] as bool? ?? true,
@@ -311,8 +503,13 @@ class FlowEngine {
   }
 
   Future<void> _waitUntil(Map<String, dynamic> a) async {
-    final timeout = _parseDuration(a['timeout'] ?? 5000);
-    final target = _target(a);
+    // Documented form: `wait_until: { finder: { text: ... }, timeout: 5s }`.
+    // The flat form (`text:` next to `timeout:`) keeps working.
+    final finder = a['finder'];
+    final selector = finder is Map<String, dynamic> ? finder : a;
+    final timeoutValue = a['timeout'] ?? (finder is Map<String, dynamic> ? finder['timeout'] : null) ?? 5000;
+    final timeout = _parseDuration(timeoutValue);
+    final target = _target(selector);
     await ui.prepare(target);
     final deadline = DateTime.now().add(timeout);
     while (DateTime.now().isBefore(deadline)) {
@@ -323,21 +520,23 @@ class FlowEngine {
     throw BridgeException(BridgeErrorCode.timeout, 'wait_until ${target.describe()} timed out after ${timeout.inMilliseconds}ms');
   }
 
+  /// Asserts something about a widget: with `widget:` the type is searched and
+  /// `text:` is then asserted inside that widget (docs/ARCHITECTURE.md §6.3),
+  /// e.g. `expect: { widget: CartBadge, text: "1" }`.
   Future<void> _expect(Map<String, dynamic> a) async {
     final target = _target(a);
     final resolved = await ui.resolveOneAsync(target);
     final expectedText = a['text'];
-    if (expectedText != null) {
-      final texts = ui.textsUnder(resolved);
-      final expected = expectedText.toString();
-      final exact = a['exact'] as bool? ?? true;
-      final found = texts.any((t) => exact ? t == expected : t.contains(expected));
-      if (!found) {
-        throw BridgeException(
-          BridgeErrorCode.expectationFailed,
-          'expected text "$expected" under ${target.describe()}, found ${texts.take(10).toList()}',
-        );
-      }
+    if (expectedText == null) return;
+    final texts = ui.textsUnder(resolved);
+    final expected = expectedText.toString();
+    final exact = a['exact'] as bool? ?? true;
+    final found = texts.any((t) => exact ? t == expected : t.contains(expected));
+    if (!found) {
+      throw BridgeException(
+        BridgeErrorCode.expectationFailed,
+        'expected text "$expected" under ${target.describe()}, found ${texts.take(10).toList()}',
+      );
     }
   }
 
@@ -435,15 +634,25 @@ class FlowEngine {
     registrar.register('flows.run', (args) async {
       final name = args['name'];
       if (name is! String) throw BridgeException(BridgeErrorCode.badRequest, "flows.run needs a 'name'");
-      return start(name, args['params'] as Map<String, dynamic>?, group: args['group'] as String?);
+      final params = args['params'];
+      if (params != null && params is! Map<String, dynamic>) {
+        throw BridgeException(BridgeErrorCode.badRequest, "flows.run 'params' must be an object");
+      }
+      final group = args['group'];
+      return start(
+        name,
+        params as Map<String, dynamic>?,
+        group: group == null ? null : group.toString(),
+      );
     });
     registrar.register('flows.status', (args) async {
       final run = _requireRun(args);
       return <String, dynamic>{
         'runId': run.id,
+        if (run.group != null) 'group': run.group,
         'status': run.status,
         'currentStep': run.currentStep,
-        'total': run.definition.steps.length,
+        'total': run.steps.length,
       };
     });
     registrar.register('flows.cancel', (args) async {

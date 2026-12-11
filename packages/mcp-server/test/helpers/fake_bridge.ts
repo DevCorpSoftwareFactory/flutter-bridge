@@ -29,6 +29,31 @@ export interface FakeBridgeCall {
   args: Record<string, unknown>;
 }
 
+export interface FakeFlowStepResult {
+  index: number;
+  type: string;
+  args?: Record<string, unknown>;
+  status: "passed" | "failed" | "skipped";
+  durationMs?: number;
+  error?: { code: string; message: string };
+  screenshot?: string;
+  logs?: number[];
+}
+
+/** A run the fake flow engine keeps while `flows.*` ops drive it. */
+export interface FakeFlowRun {
+  runId: string;
+  name: string;
+  group?: string;
+  status: "running" | "passed" | "failed" | "cancelled";
+  currentStep: number;
+  total: number;
+  steps: FakeFlowStepResult[];
+  /** Remaining `flows.status` polls answered "running"; 0 never finishes. */
+  pollsUntilDone: number;
+  outcome: "passed" | "failed";
+}
+
 const PREFIX = "ext.flutter.bridge.";
 
 /**
@@ -42,6 +67,19 @@ export class FakeBridgeApp {
   logs: FakeBridgeLogEntry[] = [];
   logWatching = false;
   private logSeq = 0;
+
+  /** Flow runs created through `flows.run`, keyed by run id. */
+  readonly flowRuns = new Map<string, FakeFlowRun>();
+  /** Registered flow definitions returned by `flows.list`. */
+  flowDefinitions: Array<Record<string, unknown>> = [];
+  /** Steps reported for a run once it finishes. */
+  flowSteps: FakeFlowStepResult[] = [];
+  /** Screenshot refs returned by `flows.result` when includeScreenshots is true. */
+  flowScreenshots: Record<string, { $ref: string; $type: string }> = {};
+  /** `flows.status` polls answered "running" before the run finishes; 0 never finishes. */
+  flowPollsUntilDone = 1;
+  flowOutcome: "passed" | "failed" = "passed";
+  private flowSeq = 0;
 
   constructor(options: FakeBridgeOptions = {}) {
     this.capabilities = options.capabilities ?? [
@@ -146,9 +184,74 @@ export class FakeBridgeApp {
       case "frames.watch":
       case "frames.unwatch":
         return { watching: op.endsWith("watch") };
+      case "flows.list":
+        return { flows: this.flowDefinitions };
+      case "flows.run": {
+        const runId = `flow_${++this.flowSeq}`;
+        const run: FakeFlowRun = {
+          runId,
+          name: String(args["name"] ?? ""),
+          ...(typeof args["group"] === "string" ? { group: args["group"] } : {}),
+          status: "running",
+          currentStep: 0,
+          total: this.flowSteps.length,
+          steps: [],
+          pollsUntilDone: this.flowPollsUntilDone,
+          outcome: this.flowOutcome,
+        };
+        this.flowRuns.set(runId, run);
+        return { runId, status: "running" };
+      }
+      case "flows.status": {
+        const run = this.requireFlowRun(args);
+        if (run.status === "running" && run.pollsUntilDone > 0) {
+          run.pollsUntilDone -= 1;
+          if (run.pollsUntilDone === 0) {
+            run.status = run.outcome;
+            run.currentStep = run.total;
+            run.steps = [...this.flowSteps];
+          }
+        }
+        return {
+          runId: run.runId,
+          ...(run.group !== undefined ? { group: run.group } : {}),
+          status: run.status,
+          currentStep: run.currentStep,
+          total: run.total,
+        };
+      }
+      case "flows.result": {
+        const run = this.requireFlowRun(args);
+        return {
+          runId: run.runId,
+          name: run.name,
+          ...(run.group !== undefined ? { group: run.group } : {}),
+          status: run.status,
+          currentStep: run.currentStep,
+          total: run.total,
+          steps: run.steps,
+          ...(args["includeScreenshots"] === true && Object.keys(this.flowScreenshots).length > 0
+            ? { screenshots: this.flowScreenshots }
+            : {}),
+        };
+      }
+      case "flows.cancel": {
+        const runId = String(args["runId"] ?? "");
+        const run = this.flowRuns.get(runId);
+        const cancelled = run !== undefined && run.status === "running";
+        if (run && cancelled) run.status = "cancelled";
+        return { cancelled };
+      }
       default:
         throw new Error(`unexpected bridge op ${op}`);
     }
+  }
+
+  private requireFlowRun(args: Record<string, unknown>): FakeFlowRun {
+    const runId = String(args["runId"] ?? "");
+    const run = this.flowRuns.get(runId);
+    if (!run) throw new Error(`unknown flow run '${runId}'`);
+    return run;
   }
 }
 

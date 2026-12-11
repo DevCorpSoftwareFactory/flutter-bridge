@@ -388,26 +388,79 @@ export function registerBridgeTools(server: McpServer, manager: SessionManager, 
     {
       title: "Run a flow",
       description:
-        "Runs a named flow inside the app and waits for the result: per-step status, asserts, logs and screenshots. Steps are tagged in the VM timeline for profiling.",
+        "Runs a named flow inside the app. By default it waits and returns the per-step result (asserts, logs and, when requested, screenshot refs); pass wait:false to get {runId, status} back immediately and poll flow_status / flow_result. Steps are tagged in the VM timeline for profiling.",
       inputSchema: {
         name: z.string(),
-        params: z.record(z.string(), z.unknown()).optional(),
-        group: z.string().optional(),
+        params: z.record(z.string(), z.unknown()).optional().describe("Values for {{param}} placeholders in the step args"),
+        group: z.string().optional().describe("Tag attached to the run, its events, its timeline entries and the result"),
         timeoutMs: z.number().int().positive().optional(),
+        wait: z.boolean().optional().describe("Wait for the result (default true); false returns the run id immediately"),
+        includeScreenshots: z.boolean().optional().describe("Include screenshot object refs in the result (default false)"),
         sessionId,
       },
     },
-    async ({ name, params, group, timeoutMs, sessionId: id }) => {
+    async ({ name, params, group, timeoutMs, wait, includeScreenshots, sessionId: id }) => {
       try {
         const session = manager.get(id);
-        const result = await session.flows.run(name, params, group, timeoutMs);
+        if (wait === false) {
+          const started = await session.flows.start(name, params, group);
+          return jsonResult(started, `Flow '${name}' started (${started.runId}); poll flow_status or flow_result`);
+        }
+        const result = await session.flows.run(name, params, group, timeoutMs, {
+          includeScreenshots: includeScreenshots === true,
+        });
         const failed = result.steps.filter((s) => s.status === "failed").length;
+        const groupNote = result.group ? ` in group '${result.group}'` : "";
         return jsonResult(
           result,
           result.status === "passed"
-            ? `Flow '${name}' passed (${result.steps.length} steps)`
-            : `Flow '${name}' ${result.status}${failed ? ` (${failed} failed step(s))` : ""}`,
+            ? `Flow '${name}' passed${groupNote} (${result.steps.length} steps)`
+            : `Flow '${name}' ${result.status}${groupNote}${failed ? ` (${failed} failed step(s))` : ""}`,
         );
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message, e.details);
+      }
+    },
+  );
+
+  server.registerTool(
+    "flow_status",
+    {
+      title: "Flow run status",
+      description: "Returns the status of a flow run started with flow_run: running, passed, failed or cancelled, plus step progress.",
+      inputSchema: { runId: z.string(), sessionId },
+    },
+    async ({ runId, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const status = await session.flows.status(runId);
+        const progress = status.total !== undefined ? ` (step ${status.currentStep ?? 0}/${status.total})` : "";
+        return jsonResult(status, `Flow ${status.runId} is ${status.status}${progress}`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message, e.details);
+      }
+    },
+  );
+
+  server.registerTool(
+    "flow_result",
+    {
+      title: "Flow result",
+      description:
+        "Returns a flow run's result: per-step status, errors, log sequence ids and the label of each step's screenshot. Screenshots are object refs and only included when includeScreenshots is true.",
+      inputSchema: {
+        runId: z.string(),
+        includeScreenshots: z.boolean().optional().describe("Include screenshot object refs in the result (default false)"),
+        sessionId,
+      },
+    },
+    async ({ runId, includeScreenshots, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const result = await session.flows.result(runId, includeScreenshots === true);
+        return jsonResult(result, `Flow ${runId} is ${result.status} (${result.steps.length} step(s) recorded)`);
       } catch (err) {
         const e = asBridgeError(err);
         return errorResult(e.code, e.message, e.details);
