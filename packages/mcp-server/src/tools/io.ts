@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SessionManager } from "../session/manager.js";
 import type { Config } from "../config.js";
-import { asBridgeError } from "../util/errors.js";
+import { asBridgeError, errorMessage } from "../util/errors.js";
 import { errorResult, jsonResult, textResult } from "./result.js";
 
 const sessionId = z.string().optional().describe("Target session id (defaults to the most recently active session)");
@@ -119,7 +119,48 @@ export function registerDartIoTools(server: McpServer, manager: SessionManager):
   );
 }
 
-export function registerToolchainTools(server: McpServer, manager: SessionManager, config: Config): void {
+export interface AdbResult {
+  code: number | null;
+  output: string;
+}
+
+export type AdbRunner = (args: string[]) => Promise<AdbResult>;
+
+/** Runs adb from PATH with argv-safe spawning. */
+const defaultAdbRunner: AdbRunner = async (args) => {
+  const { spawn } = await import("node:child_process");
+  const { spawnCommand } = await import("../util/spawn.js");
+  const cmd = spawnCommand("adb", args);
+  return new Promise((resolve, reject) => {
+    const proc = spawn(cmd.command, cmd.args, { windowsHide: true });
+    let output = "";
+    const timer = setTimeout(() => {
+      proc.kill();
+      reject(new Error(`adb ${args.join(" ")} timed out after 30000ms`));
+    }, 30000);
+    proc.stdout.on("data", (d: Buffer) => {
+      output += d.toString();
+    });
+    proc.stderr.on("data", (d: Buffer) => {
+      output += d.toString();
+    });
+    proc.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    proc.on("exit", (code) => {
+      clearTimeout(timer);
+      resolve({ code, output });
+    });
+  });
+};
+
+export function registerToolchainTools(
+  server: McpServer,
+  manager: SessionManager,
+  config: Config,
+  adbRunner: AdbRunner = defaultAdbRunner,
+): void {
   const runFlutter = async (
     args: string[],
     timeoutMs = 240000,
@@ -257,4 +298,168 @@ export function registerToolchainTools(server: McpServer, manager: SessionManage
       }
     },
   );
+
+  server.registerTool(
+    "toolchain_deeplink_validate",
+    {
+      title: "Validate a deep link on Android",
+      description:
+        "Launches a deep link on a connected Android device with adb (`am start -W -a android.intent.action.VIEW -d <uri>`) and reports the launch status and resolved activity. adb must be on PATH. Returns UNSUPPORTED when no Android device is reachable, when several devices are connected and no deviceId is given, or when the given package is not installed.",
+      inputSchema: {
+        uri: z.string().min(1).describe("Deep link URI, e.g. myapp://orders/42"),
+        packageName: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Android application id to verify on the device before launching, e.g. com.example.my_app"),
+        deviceId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("adb device serial; defaults to the session device, then to the only connected Android device"),
+        sessionId,
+      },
+    },
+    async ({ uri, packageName, deviceId, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const device = await resolveAdbDevice(adbRunner, deviceId ?? session.deviceId);
+        if (typeof device !== "string") {
+          return errorResult(device.code, device.message, device.details);
+        }
+        if (packageName !== undefined) {
+          const pm = await adbRunner(["-s", device, "shell", "pm", "list", "packages", packageName]);
+          if (pm.code !== 0) {
+            return errorResult("UNSUPPORTED", `adb could not list packages on device '${device}'`, {
+              deviceId: device,
+              output: pm.output,
+            });
+          }
+          const installed = pm.output
+            .split(/\r?\n/)
+            .some((line) => line.trim() === `package:${packageName}`);
+          if (!installed) {
+            return errorResult("UNSUPPORTED", `package '${packageName}' is not installed on device '${device}'`, {
+              deviceId: device,
+              packageName,
+            });
+          }
+        }
+        const launch = await adbRunner([
+          "-s",
+          device,
+          "shell",
+          "am",
+          "start",
+          "-W",
+          "-a",
+          "android.intent.action.VIEW",
+          "-d",
+          uri,
+        ]);
+        const status = amField(launch.output, "Status");
+        const activity = amField(launch.output, "Activity");
+        const launchState = amField(launch.output, "LaunchState");
+        const errorType = amField(launch.output, "Error type");
+        const errorLine = /(^|\n)\s*Error\b/.test(launch.output);
+        const ok = launch.code === 0 && errorType === undefined && !errorLine && status?.toLowerCase() !== "error";
+        const payload = {
+          deviceId: device,
+          uri,
+          packageName: packageName ?? null,
+          status,
+          activity,
+          launchState,
+          exitCode: launch.code,
+        };
+        if (!ok) {
+          return errorResult("BAD_REQUEST", `am start could not launch the deep link (exit ${launch.code})`, {
+            ...payload,
+            output: launch.output,
+          });
+        }
+        return jsonResult({ ...payload, output: launch.output }, `Deep link launched on ${device}: ${activity ?? status ?? "ok"}`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+}
+
+interface DeviceResolutionFailure {
+  code: "UNSUPPORTED" | "BAD_REQUEST";
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+/**
+ * Resolves the adb serial to use: the explicit/session device when present,
+ * otherwise the only device `adb devices` reports in the `device` state.
+ */
+async function resolveAdbDevice(
+  runAdb: AdbRunner,
+  preferred?: string,
+): Promise<string | DeviceResolutionFailure> {
+  if (preferred !== undefined) {
+    let state: AdbResult;
+    try {
+      state = await runAdb(["-s", preferred, "get-state"]);
+    } catch (err) {
+      return {
+        code: "UNSUPPORTED",
+        message: `adb is not available: ${errorMessage(err)}`,
+        details: { deviceId: preferred },
+      };
+    }
+    const reported = state.output.trim();
+    if (state.code !== 0 || reported !== "device") {
+      return {
+        code: "UNSUPPORTED",
+        message: `device '${preferred}' is not available to adb (state: ${reported.length > 0 ? reported : "unknown"})`,
+        details: { deviceId: preferred },
+      };
+    }
+    return preferred;
+  }
+  let devices: AdbResult;
+  try {
+    devices = await runAdb(["devices"]);
+  } catch (err) {
+    return { code: "UNSUPPORTED", message: `adb is not available: ${errorMessage(err)}` };
+  }
+  if (devices.code !== 0) {
+    return {
+      code: "UNSUPPORTED",
+      message: `adb devices failed (exit ${devices.code})`,
+      details: { output: devices.output },
+    };
+  }
+  const serials = devices.output
+    .split(/\r?\n/)
+    .slice(1)
+    .map((line) => line.trim().split(/\s+/))
+    .filter((parts) => parts.length > 1 && parts[1] === "device")
+    .map((parts) => parts[0]!)
+    .filter((serial) => serial.length > 0);
+  if (serials.length === 0) {
+    return {
+      code: "UNSUPPORTED",
+      message: "no Android device is connected to adb (adb devices reports none in the 'device' state)",
+    };
+  }
+  if (serials.length > 1) {
+    return {
+      code: "UNSUPPORTED",
+      message: `multiple Android devices are connected; pass deviceId (one of: ${serials.join(", ")})`,
+      details: { devices: serials },
+    };
+  }
+  return serials[0]!;
+}
+
+/** Reads a `Name: value` line from `am start -W` output. */
+function amField(output: string, name: string): string | undefined {
+  const match = new RegExp(`^${name}:\\s*(.+)$`, "m").exec(output);
+  return match?.[1]?.trim();
 }

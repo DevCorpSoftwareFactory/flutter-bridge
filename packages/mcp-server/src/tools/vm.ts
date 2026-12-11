@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SessionManager } from "../session/manager.js";
 import type { Config } from "../config.js";
+import { RpcError } from "../vm/client.js";
 import { asBridgeError, errorMessage } from "../util/errors.js";
 import { errorResult, jsonResult, textResult } from "./result.js";
 
@@ -171,6 +172,74 @@ export function registerVmTools(server: McpServer, manager: SessionManager, conf
   );
 
   server.registerTool(
+    "vm_streams",
+    {
+      title: "Manage VM stream subscriptions",
+      description:
+        "Subscribes to (listen) or unsubscribes from (cancel) a Dart VM service stream (streamListen/streamCancel). Useful streams: Debug, GC, Profiler, Timeline, Extension, Logging, Isolate. Subscriptions made here are re-established automatically after a reconnect.",
+      inputSchema: {
+        stream: z.string().min(1).describe("VM stream id, e.g. Debug, GC, Profiler, Timeline, Extension, Logging or Isolate"),
+        action: z.enum(["listen", "cancel"]).describe("Subscribe (listen) or unsubscribe (cancel)"),
+        sessionId,
+      },
+    },
+    async ({ stream, action, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const vm = session.vmClient;
+        let note: string | undefined;
+        try {
+          if (action === "listen") await vm.listen(stream);
+          else await vm.cancel(stream);
+        } catch (err) {
+          // 103 = stream already subscribed, 104 = stream not subscribed.
+          // These are expected states, not failures; surface them as a note.
+          const code = rpcErrorCode(err);
+          if (action === "listen" && code === 103) note = `already subscribed to the '${stream}' stream`;
+          else if (action === "cancel" && code === 104) note = `was not subscribed to the '${stream}' stream`;
+          else throw err;
+        }
+        return jsonResult(
+          { stream, action, subscribed: action === "listen", ...(note !== undefined ? { note } : {}) },
+          `${action === "listen" ? "Listening to" : "Cancelled"} VM stream ${stream}`,
+        );
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "vm_set_name",
+    {
+      title: "Rename the VM or an isolate",
+      description:
+        "Changes the debugging name shown in DevTools and debug output: setName for the isolate when isolateId is given, or setVMName for the whole VM otherwise.",
+      inputSchema: {
+        name: z.string().min(1).describe("New debugging name"),
+        isolateId: z.string().optional().describe("Isolate id (from vm_isolates). Omit to rename the VM itself"),
+        sessionId,
+      },
+    },
+    async ({ name, isolateId, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const vm = session.vmClient;
+        if (isolateId !== undefined) {
+          const res = await vm.call("setName", { isolateId, name });
+          return jsonResult({ target: "isolate", isolateId, name, result: res }, `Renamed isolate ${isolateId} to ${name}`);
+        }
+        const res = await vm.call("setVMName", { name });
+        return jsonResult({ target: "vm", name, result: res }, `Renamed the VM to ${name}`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
     "vm_eval",
     {
       title: "Evaluate Dart code",
@@ -205,6 +274,10 @@ export function registerVmTools(server: McpServer, manager: SessionManager, conf
       }
     },
   );
+}
+
+function rpcErrorCode(err: unknown): number | undefined {
+  return err instanceof RpcError ? err.rpc.code : undefined;
 }
 
 export async function rootLibraryId(vm: { call: (m: string, p: Record<string, unknown>) => Promise<unknown> }, isolateId: string): Promise<string> {

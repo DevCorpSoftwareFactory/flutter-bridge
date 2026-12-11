@@ -256,8 +256,32 @@ export function registerDebugTools(server: McpServer, manager: SessionManager, c
   server.registerTool(
     "debug_set_pause_mode",
     {
-      title: "Exception pause mode",
-      description: "Sets when the VM pauses on exceptions: none, unhandled or all.",
+      title: "Isolate pause mode",
+      description:
+        "Sets when the isolate pauses on exceptions: none, unhandled or all (setIsolatePauseMode).",
+      inputSchema: { mode: z.enum(["none", "unhandled", "all"]), sessionId },
+    },
+    async ({ mode, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const res = await session.vmClient.call("setIsolatePauseMode", {
+          isolateId: await session.isolateId(),
+          exceptionPauseMode: pauseMode(mode),
+        });
+        return jsonResult(res, `Isolate pause mode: ${mode}`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "debug_set_exception_mode",
+    {
+      title: "Exception pause mode (legacy)",
+      description:
+        "Sets when the VM pauses on thrown exceptions: none, unhandled or all (setExceptionPauseMode). Kept separate from debug_set_pause_mode because it targets the deprecated, exception-specific RPC.",
       inputSchema: { mode: z.enum(["none", "unhandled", "all"]), sessionId },
     },
     async ({ mode, sessionId: id }) => {
@@ -265,7 +289,7 @@ export function registerDebugTools(server: McpServer, manager: SessionManager, c
         const session = manager.get(id);
         const res = await session.vmClient.call("setExceptionPauseMode", {
           isolateId: await session.isolateId(),
-          mode: mode === "none" ? "None" : mode === "unhandled" ? "Unhandled" : "All",
+          mode: pauseMode(mode),
         });
         return jsonResult(res, `Exception pause mode: ${mode}`);
       } catch (err) {
@@ -274,6 +298,173 @@ export function registerDebugTools(server: McpServer, manager: SessionManager, c
       }
     },
   );
+
+  server.registerTool(
+    "debug_list_breakpoints",
+    {
+      title: "List breakpoints",
+      description: "Lists the breakpoints currently set in the isolate (the breakpoints field of getIsolate).",
+      inputSchema: { sessionId },
+    },
+    async ({ sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const isolate = await session.vmClient.call<Record<string, unknown>>("getIsolate", {
+          isolateId: await session.isolateId(),
+        });
+        const breakpoints = (isolate["breakpoints"] as unknown[] | undefined) ?? [];
+        return jsonResult({ breakpoints, count: breakpoints.length }, `${breakpoints.length} breakpoint(s)`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "debug_pause_event",
+    {
+      title: "Isolate pause event",
+      description:
+        "Returns the event that describes why the isolate is paused (breakpoint, exception, interrupt, exit, …) via getIsolatePauseEvent.",
+      inputSchema: { sessionId },
+    },
+    async ({ sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const event = await session.vmClient.call("getIsolatePauseEvent", {
+          isolateId: await session.isolateId(),
+        });
+        return jsonResult(event, "Isolate pause event");
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "debug_object",
+    {
+      title: "Inspect an object",
+      description:
+        "Returns a VM object by id: instances show their fields, lists/maps/strings can be paginated with offset and count (getObject).",
+      inputSchema: {
+        objectId: z.string().min(1).describe("Object id (from debug_instances, debug_eval, debug_object fields, …)"),
+        offset: z.number().int().nonnegative().optional().describe("Start index for indexable objects"),
+        count: z.number().int().positive().optional().describe("Maximum number of elements to return"),
+        sessionId,
+      },
+    },
+    async ({ objectId, offset, count, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const res = await session.vmClient.call("getObject", {
+          isolateId: await session.isolateId(),
+          objectId,
+          ...(offset !== undefined ? { offset } : {}),
+          ...(count !== undefined ? { count } : {}),
+        });
+        return jsonResult(res, `Object ${objectId}`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "debug_invoke",
+    {
+      title: "Invoke a method",
+      description:
+        "Invokes a regular method (not a getter, setter or constructor) on an object, class or library by selector, with optional argument object ids (invoke). Does not evaluate source code and is not gated by BRIDGE_ALLOW_EVAL.",
+      inputSchema: {
+        targetId: z.string().min(1).describe("Receiver object id, class id or library id"),
+        selector: z.string().min(1).describe("Method name, e.g. toString or add"),
+        argumentIds: z.array(z.string()).optional().describe("Object ids of the positional arguments"),
+        sessionId,
+      },
+    },
+    async ({ targetId, selector, argumentIds, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const res = await session.vmClient.call<Record<string, unknown>>("invoke", {
+          isolateId: await session.isolateId(),
+          targetId,
+          selector,
+          argumentIds: argumentIds ?? [],
+        });
+        const type = res["type"];
+        if (type === "@Error" || type === "Error") {
+          return errorResult("BAD_REQUEST", `invoke ${selector} on ${targetId} failed`, res);
+        }
+        return jsonResult(res, `Invoked ${selector} on ${targetId}`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "debug_kill_isolate",
+    {
+      title: "Kill an isolate",
+      description:
+        "Kills an isolate as Isolate.kill(IMMEDIATE) would (kill). Defaults to the main isolate; killing it terminates the running app.",
+      inputSchema: {
+        isolateId: z.string().optional().describe("Isolate id (from vm_isolates). Defaults to the main isolate"),
+        sessionId,
+      },
+    },
+    async ({ isolateId, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const target = isolateId ?? (await session.isolateId());
+        const res = await session.vmClient.call("kill", { isolateId: target });
+        return jsonResult(res, `Isolate ${target} killed`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "debug_set_library_debuggable",
+    {
+      title: "Set library debuggability",
+      description:
+        "Enables or disables breakpoints and stepping for one library (setLibraryDebuggable). Useful to mute framework or dependency code while debugging.",
+      inputSchema: {
+        libraryId: z.string().min(1).describe("Library id (from getIsolate libraries or debug_scripts)"),
+        debuggable: z.boolean().describe("true to allow breakpoints/stepping in the library, false to disable them"),
+        sessionId,
+      },
+    },
+    async ({ libraryId, debuggable, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const res = await session.vmClient.call("setLibraryDebuggable", {
+          isolateId: await session.isolateId(),
+          libraryId,
+          isDebuggable: debuggable,
+        });
+        return jsonResult(
+          { libraryId, debuggable, result: res },
+          `Library ${libraryId} is now ${debuggable ? "debuggable" : "not debuggable"}`,
+        );
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+}
+
+function pauseMode(mode: "none" | "unhandled" | "all"): "None" | "Unhandled" | "All" {
+  return mode === "none" ? "None" : mode === "unhandled" ? "Unhandled" : "All";
 }
 
 interface ClassListEntry extends Record<string, unknown> {

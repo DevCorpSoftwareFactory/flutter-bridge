@@ -1,16 +1,53 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SessionManager } from "../session/manager.js";
+import { RpcError } from "../vm/client.js";
 import { asBridgeError } from "../util/errors.js";
 import { errorResult, imageResult, jsonResult, textResult } from "./result.js";
 
 const sessionId = z.string().optional().describe("Target session id (defaults to the most recently active session)");
+
+/**
+ * Debug flags exposed by framework service extensions.
+ *
+ * Each entry is an exact extension name verified in the installed Flutter SDK:
+ *  - ext.flutter.debugPaint, ext.flutter.debugPaintBaselinesEnabled,
+ *    ext.flutter.repaintRainbow: registered by RendererBinding.initServiceExtensions
+ *    (packages/flutter/lib/src/rendering/binding.dart) from
+ *    RenderingServiceExtensions (rendering/service_extensions.dart).
+ *  - ext.flutter.showPerformanceOverlay and ext.flutter.debugAllowBanner:
+ *    registered by WidgetsBinding.initServiceExtensions
+ *    (packages/flutter/lib/src/widgets/binding.dart) from WidgetsServiceExtensions.
+ *  - ext.flutter.timeDilation: registered by SchedulerBinding.initServiceExtensions
+ *    (packages/flutter/lib/src/scheduler/binding.dart) from
+ *    SchedulerServiceExtensions.
+ *
+ * Boolean extensions are registered with registerBoolServiceExtension, which takes
+ * an `enabled` parameter ("true"/"false"); numeric extensions take a parameter
+ * named after the extension itself (foundation/binding.dart). The SDK registers a
+ * single baseline extension (debugPaintBaselinesEnabled) and no separate text-
+ * baseline or alignment-grid extension, so those two flags are intentionally
+ * absent from this allowlist.
+ */
+const DEBUG_FLAGS = {
+  paintSize: { extension: "ext.flutter.debugPaint", kind: "bool" },
+  paintBaselines: { extension: "ext.flutter.debugPaintBaselinesEnabled", kind: "bool" },
+  repaintRainbow: { extension: "ext.flutter.repaintRainbow", kind: "bool" },
+  performanceOverlay: { extension: "ext.flutter.showPerformanceOverlay", kind: "bool" },
+  debugBanner: { extension: "ext.flutter.debugAllowBanner", kind: "bool" },
+  timeDilation: { extension: "ext.flutter.timeDilation", kind: "numeric" },
+} as const;
+
+type DebugFlag = keyof typeof DEBUG_FLAGS;
+
+const DEBUG_FLAG_NAMES = Object.keys(DEBUG_FLAGS) as [DebugFlag, ...DebugFlag[]];
 
 interface TreeNode {
   id?: string;
   description?: string;
   type?: string;
   name?: string;
+  key?: unknown;
   children?: TreeNode[];
   [key: string]: unknown;
 }
@@ -32,10 +69,14 @@ export function registerInspectTools(server: McpServer, manager: SessionManager)
         maxDepth: z.number().int().positive().optional().describe("Trim the returned tree beyond this depth"),
         type: z.string().optional().describe("Keep only nodes whose type contains this string (case-insensitive)"),
         text: z.string().optional().describe("Keep only nodes whose description contains this string"),
+        key: z
+          .string()
+          .optional()
+          .describe("Keep only nodes whose widget key appears in the diagnostic description (e.g. GlobalKey<FormState>)"),
         sessionId,
       },
     },
-    async ({ mode, maxDepth, type, text, sessionId: id }) => {
+    async ({ mode, maxDepth, type, text, key, sessionId: id }) => {
       try {
         const session = manager.get(id);
         const group = session.nextGroup("tree");
@@ -47,12 +88,90 @@ export function registerInspectTools(server: McpServer, manager: SessionManager)
         if (maxDepth !== undefined) trimDepth(tree, maxDepth);
         let count = 0;
         walk(tree, () => count++);
-        if (type || text) {
-          const filtered = filterTree(tree, (n) => matches(n, type, text));
+        if (type || text || key) {
+          const filtered = filterTree(tree, (n) => matches(n, type, text, key));
           return jsonResult(filtered, `Filtered widget tree (${mode ?? "summary"})`);
         }
         return jsonResult(tree, `Widget tree (${mode ?? "summary"}): ${count} nodes`);
       } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "inspect_children",
+    {
+      title: "Widget children",
+      description:
+        "Returns the direct children of one widget node in exactly one mode: plain children (default), summary children (user code only) or details children. Use inspect_widget_tree to get node ids.",
+      inputSchema: {
+        id: z.string().min(1).describe("Widget node id (the valueId field of a node from inspect_widget_tree)"),
+        summary: z.boolean().optional().describe("Return the summary tree (user code only) instead of the plain children"),
+        details: z.boolean().optional().describe("Return the details subtree children instead of the plain children"),
+        sessionId,
+      },
+    },
+    async ({ id, summary, details, sessionId: sid }) => {
+      if (summary && details) {
+        return errorResult("BAD_REQUEST", "summary and details are mutually exclusive; pick one mode per call");
+      }
+      try {
+        const session = manager.get(sid);
+        const group = session.nextGroup("children");
+        const data = details
+          ? await session.inspector.childrenDetails(id, group)
+          : await session.inspector.children(id, group, summary ?? false);
+        const mode = details ? "details" : summary ? "summary" : "plain";
+        return jsonResult(data, `Children of ${id} (${mode})`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "inspect_debug_flags",
+    {
+      title: "Read or toggle debug flags",
+      description:
+        "Debug-only: reads or toggles framework debug overlays through their service extensions: paint size, paint baselines, repaint rainbow, performance overlay, debug banner and time dilation. Omit `enabled` to read the current value. timeDilation is numeric and can only be read here. These flags affect the running app's rendering and are intended for debug/profile builds.",
+      inputSchema: {
+        flag: z.enum(DEBUG_FLAG_NAMES).describe("Debug flag to read or toggle"),
+        enabled: z.boolean().optional().describe("New value. Omit to read the current value"),
+        sessionId,
+      },
+    },
+    async ({ flag, enabled, sessionId: sid }) => {
+      const spec = DEBUG_FLAGS[flag];
+      try {
+        if (enabled !== undefined && spec.kind === "numeric") {
+          return errorResult(
+            "UNSUPPORTED",
+            `${flag} is a numeric factor (timeDilation) and cannot be set with a boolean; read it here or set it with a numeric service extension call`,
+            { flag, extension: spec.extension },
+          );
+        }
+        const session = manager.get(sid);
+        const isolateId = await session.isolateId();
+        const params: Record<string, unknown> =
+          enabled !== undefined ? { isolateId, enabled: String(enabled) } : { isolateId };
+        const res = await session.vmClient.call<Record<string, unknown>>(spec.extension, params);
+        const value = res["enabled"] ?? res[flag] ?? res["value"];
+        return jsonResult(
+          { flag, extension: spec.extension, ...(enabled !== undefined ? { requested: enabled } : {}), value, result: res },
+          `${flag}${enabled !== undefined ? ` set to ${enabled}` : ` = ${String(value)}`} (${spec.extension})`,
+        );
+      } catch (err) {
+        if (isUnavailableExtension(err)) {
+          return errorResult(
+            "UNSUPPORTED",
+            `${spec.extension} is not registered by this app; debug flags are only available in debug/profile builds with the framework binding initialized`,
+            { flag, extension: spec.extension },
+          );
+        }
         const e = asBridgeError(err);
         return errorResult(e.code, e.message);
       }
@@ -372,12 +491,29 @@ function trimDepth(node: TreeNode, maxDepth: number, depth = 0): void {
   for (const child of node.children ?? []) trimDepth(child, maxDepth, depth + 1);
 }
 
-function matches(node: TreeNode, type?: string, text?: string): boolean {
+function matches(node: TreeNode, type?: string, text?: string, key?: string): boolean {
   const typeHay = `${node.type ?? ""} ${node.name ?? ""}`.toLowerCase();
   const textHay = `${node.description ?? ""}`.toLowerCase();
   if (type && !typeHay.includes(type.toLowerCase())) return false;
   if (text && !textHay.includes(text.toLowerCase())) return false;
+  if (key) {
+    // Element diagnostics describe the widget as `Type-[<'key'>]`; the key is
+    // therefore part of the description. A node-level key field is used too
+    // when a client provides one.
+    const keyHay = `${typeof node.key === "string" ? node.key : ""} ${node.description ?? ""}`.toLowerCase();
+    if (!keyHay.includes(key.toLowerCase())) return false;
+  }
   return true;
+}
+
+/**
+ * A service extension that the running app never registered is reported by the
+ * VM as a missing method. Treat that as UNSUPPORTED instead of an internal
+ * failure (release builds strip debug extensions).
+ */
+function isUnavailableExtension(err: unknown): boolean {
+  if (!(err instanceof RpcError)) return false;
+  return err.rpc.code === -32601 || /method not found|not available/i.test(err.rpc.message);
 }
 
 function filterTree(node: TreeNode, predicate: (n: TreeNode) => boolean): TreeNode {

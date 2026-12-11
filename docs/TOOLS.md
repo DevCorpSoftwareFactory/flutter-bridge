@@ -2,7 +2,7 @@
 
 Generated from the running server (`npm run docs:tools`); do not edit by hand.
 
-**95 tools** across 17 families.
+**111 tools** across 17 families.
 
 Every tool accepts an optional `sessionId` argument that targets a specific session
 (defaults to the most recently active one), so it is omitted from each table below.
@@ -101,9 +101,49 @@ Lists live instances of a class (getInstances). Find classes by name with `class
 | `limit` | integer |  |
 | `includeSubclasses` | boolean |  |
 
+### `debug_invoke`
+
+Invokes a regular method (not a getter, setter or constructor) on an object, class or library by selector, with optional argument object ids (invoke). Does not evaluate source code and is not gated by BRIDGE_ALLOW_EVAL.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `targetId` | string | Receiver object id, class id or library id |
+| `selector` | string | Method name, e.g. toString or add |
+| `argumentIds` | array<string> | Object ids of the positional arguments |
+
+### `debug_kill_isolate`
+
+Kills an isolate as Isolate.kill(IMMEDIATE) would (kill). Defaults to the main isolate; killing it terminates the running app.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `isolateId` | string | Isolate id (from vm_isolates). Defaults to the main isolate |
+
+### `debug_list_breakpoints`
+
+Lists the breakpoints currently set in the isolate (the breakpoints field of getIsolate).
+
+_No parameters._
+
+### `debug_object`
+
+Returns a VM object by id: instances show their fields, lists/maps/strings can be paginated with offset and count (getObject).
+
+| Parameter | Type | Description |
+|---|---|---|
+| `objectId` | string | Object id (from debug_instances, debug_eval, debug_object fields, …) |
+| `offset` | integer | Start index for indexable objects |
+| `count` | integer | Maximum number of elements to return |
+
 ### `debug_pause`
 
 Pauses the main isolate (the VM stops executing Dart).
+
+_No parameters._
+
+### `debug_pause_event`
+
+Returns the event that describes why the isolate is paused (breakpoint, exception, interrupt, exit, …) via getIsolatePauseEvent.
 
 _No parameters._
 
@@ -127,9 +167,26 @@ Lists the scripts of the app (URIs and ids) so breakpoints and evaluation can ta
 
 _No parameters._
 
+### `debug_set_exception_mode`
+
+Sets when the VM pauses on thrown exceptions: none, unhandled or all (setExceptionPauseMode). Kept separate from debug_set_pause_mode because it targets the deprecated, exception-specific RPC.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `mode` | `none` | `unhandled` | `all` |  |
+
+### `debug_set_library_debuggable`
+
+Enables or disables breakpoints and stepping for one library (setLibraryDebuggable). Useful to mute framework or dependency code while debugging.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `libraryId` | string | Library id (from getIsolate libraries or debug_scripts) |
+| `debuggable` | boolean | true to allow breakpoints/stepping in the library, false to disable them |
+
 ### `debug_set_pause_mode`
 
-Sets when the VM pauses on exceptions: none, unhandled or all.
+Sets when the isolate pauses on exceptions: none, unhandled or all (setIsolatePauseMode).
 
 | Parameter | Type | Description |
 |---|---|---|
@@ -168,16 +225,35 @@ Lists the flows defined in the app (YAML assets or Dart registrations).
 
 _No parameters._
 
+### `flow_result`
+
+Returns a flow run's result: per-step status, errors, log sequence ids and the label of each step's screenshot. Screenshots are object refs and only included when includeScreenshots is true.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `runId` | string |  |
+| `includeScreenshots` | boolean | Include screenshot object refs in the result (default false) |
+
 ### `flow_run`
 
-Runs a named flow inside the app and waits for the result: per-step status, asserts, logs and screenshots. Steps are tagged in the VM timeline for profiling.
+Runs a named flow inside the app. By default it waits and returns the per-step result (asserts, logs and, when requested, screenshot refs); pass wait:false to get {runId, status} back immediately and poll flow_status / flow_result. Steps are tagged in the VM timeline for profiling.
 
 | Parameter | Type | Description |
 |---|---|---|
 | `name` | string |  |
-| `params` | object |  |
-| `group` | string |  |
+| `params` | object | Values for {{param}} placeholders in the step args |
+| `group` | string | Tag attached to the run, its events, its timeline entries and the result |
 | `timeoutMs` | integer |  |
+| `wait` | boolean | Wait for the result (default true); false returns the run id immediately |
+| `includeScreenshots` | boolean | Include screenshot object refs in the result (default false) |
+
+### `flow_status`
+
+Returns the status of a flow run started with flow_run: running, passed, failed or cancelled, plus step progress.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `runId` | string |  |
 
 ## Frame statistics (bridge)
 
@@ -199,11 +275,30 @@ Enables or disables push notifications for frame timings (bridge_events of type 
 
 ## Flutter inspector
 
+### `inspect_children`
+
+Returns the direct children of one widget node in exactly one mode: plain children (default), summary children (user code only) or details children. Use inspect_widget_tree to get node ids.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `id` | string | Widget node id (the valueId field of a node from inspect_widget_tree) |
+| `summary` | boolean | Return the summary tree (user code only) instead of the plain children |
+| `details` | boolean | Return the details subtree children instead of the plain children |
+
 ### `inspect_creation_tracked`
 
 Reports whether the app was built with widget creation tracking (needed for source-location info in the inspector).
 
 _No parameters._
+
+### `inspect_debug_flags`
+
+Debug-only: reads or toggles framework debug overlays through their service extensions: paint size, paint baselines, repaint rainbow, performance overlay, debug banner and time dilation. Omit `enabled` to read the current value. timeDilation is numeric and can only be read here. These flags affect the running app's rendering and are intended for debug/profile builds.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `flag` | `paintSize` | `paintBaselines` | `repaintRainbow` | `performanceOverlay` | `debugBanner` | `timeDilation` | Debug flag to read or toggle |
+| `enabled` | boolean | New value. Omit to read the current value |
 
 ### `inspect_details`
 
@@ -308,6 +403,7 @@ Returns the Flutter widget tree from the built-in inspector. Modes: summary (use
 | `maxDepth` | integer | Trim the returned tree beyond this depth |
 | `type` | string | Keep only nodes whose type contains this string (case-insensitive) |
 | `text` | string | Keep only nodes whose description contains this string |
+| `key` | string | Keep only nodes whose widget key appears in the diagnostic description (e.g. GlobalKey<FormState>) |
 
 ## dart:io extensions
 
@@ -389,6 +485,16 @@ Returns the allocation profile of the heap per class (live/allocated bytes and i
 | `gc` | boolean | Collect garbage before profiling |
 | `top` | integer | Return only the N classes with the most live bytes |
 
+### `mem_allocation_traces`
+
+Returns allocation traces (a CpuSamples object) for classes with tracing enabled by mem_trace_class_allocations. Optionally restrict to one class and to a time window [timeOriginMicros, timeOriginMicros + timeExtentMicros].
+
+| Parameter | Type | Description |
+|---|---|---|
+| `classId` | string | Class id from mem_classes (only traces of this class) |
+| `timeOriginMicros` | integer | Window start, microseconds since epoch |
+| `timeExtentMicros` | integer | Window duration in microseconds |
+
 ### `mem_classes`
 
 Lists the classes of the isolate with instance counts and shallow size (getClassList).
@@ -428,6 +534,15 @@ Answers 'what keeps this object alive?': returns the retaining path from an obje
 | `objectId` | string | Object id (from mem_instances_of / debug_instances) |
 | `classId` | string | Alternatively: find the first instance of this class |
 | `limit` | integer |  |
+
+### `mem_trace_class_allocations`
+
+Enables or disables allocation tracing for one class (setTraceClassAllocation). Traces are then read with mem_allocation_traces; tracing costs performance while enabled.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `classId` | string | Class id from mem_classes |
+| `enable` | boolean | true to start tracing allocations, false to stop |
 
 ## Network capture (bridge)
 
@@ -650,6 +765,16 @@ Runs a `flutter build --analyze-size` for a target platform and saves the size a
 |---|---|---|
 | `target` | `apk` | `appbundle` | `ios` | `macos` | `linux` | `windows` | `web` |  |
 
+### `toolchain_deeplink_validate`
+
+Launches a deep link on a connected Android device with adb (`am start -W -a android.intent.action.VIEW -d <uri>`) and reports the launch status and resolved activity. adb must be on PATH. Returns UNSUPPORTED when no Android device is reachable, when several devices are connected and no deviceId is given, or when the given package is not installed.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `uri` | string | Deep link URI, e.g. myapp://orders/42 |
+| `packageName` | string | Android application id to verify on the device before launching, e.g. com.example.my_app |
+| `deviceId` | string | adb device serial; defaults to the session device, then to the only connected Android device |
+
 ### `toolchain_doctor`
 
 Runs `flutter doctor -v` in the app directory and returns the report.
@@ -801,3 +926,21 @@ Sets a VM flag at runtime (e.g. verbose_gc). Use vm_flags first to see supported
 |---|---|---|
 | `name` | string | Flag name |
 | `value` | string | Flag value |
+
+### `vm_set_name`
+
+Changes the debugging name shown in DevTools and debug output: setName for the isolate when isolateId is given, or setVMName for the whole VM otherwise.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `name` | string | New debugging name |
+| `isolateId` | string | Isolate id (from vm_isolates). Omit to rename the VM itself |
+
+### `vm_streams`
+
+Subscribes to (listen) or unsubscribes from (cancel) a Dart VM service stream (streamListen/streamCancel). Useful streams: Debug, GC, Profiler, Timeline, Extension, Logging, Isolate. Subscriptions made here are re-established automatically after a reconnect.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `stream` | string | VM stream id, e.g. Debug, GC, Profiler, Timeline, Extension, Logging or Isolate |
+| `action` | `listen` | `cancel` | Subscribe (listen) or unsubscribe (cancel) |

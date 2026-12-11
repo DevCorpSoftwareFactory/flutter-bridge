@@ -161,6 +161,64 @@ export function registerMemoryTools(server: McpServer, manager: SessionManager):
   );
 
   server.registerTool(
+    "mem_allocation_traces",
+    {
+      title: "Allocation traces",
+      description:
+        "Returns allocation traces (a CpuSamples object) for classes with tracing enabled by mem_trace_class_allocations. Optionally restrict to one class and to a time window [timeOriginMicros, timeOriginMicros + timeExtentMicros].",
+      inputSchema: {
+        classId: z.string().optional().describe("Class id from mem_classes (only traces of this class)"),
+        timeOriginMicros: z.number().int().nonnegative().optional().describe("Window start, microseconds since epoch"),
+        timeExtentMicros: z.number().int().nonnegative().optional().describe("Window duration in microseconds"),
+        sessionId,
+      },
+    },
+    async ({ classId, timeOriginMicros, timeExtentMicros, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const res = await session.vmClient.call("getAllocationTraces", {
+          isolateId: await session.isolateId(),
+          ...(classId !== undefined ? { classId } : {}),
+          ...(timeOriginMicros !== undefined ? { timeOriginMicros } : {}),
+          ...(timeExtentMicros !== undefined ? { timeExtentMicros } : {}),
+        });
+        return jsonResult(res, "Allocation traces");
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "mem_trace_class_allocations",
+    {
+      title: "Trace allocations of a class",
+      description:
+        "Enables or disables allocation tracing for one class (setTraceClassAllocation). Traces are then read with mem_allocation_traces; tracing costs performance while enabled.",
+      inputSchema: {
+        classId: z.string().min(1).describe("Class id from mem_classes"),
+        enable: z.boolean().describe("true to start tracing allocations, false to stop"),
+        sessionId,
+      },
+    },
+    async ({ classId, enable, sessionId: id }) => {
+      try {
+        const session = manager.get(id);
+        const res = await session.vmClient.call("setTraceClassAllocation", {
+          isolateId: await session.isolateId(),
+          classId,
+          enable,
+        });
+        return jsonResult(res, `Allocation tracing ${enable ? "enabled" : "disabled"} for ${classId}`);
+      } catch (err) {
+        const e = asBridgeError(err);
+        return errorResult(e.code, e.message);
+      }
+    },
+  );
+
+  server.registerTool(
     "mem_heap_snapshot",
     {
       title: "Heap snapshot",
