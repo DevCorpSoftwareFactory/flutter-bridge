@@ -8,6 +8,9 @@
 
 ## Next
 
+- **Flutter 3.50+ compatibility**: recent SDKs deprecate `package:flutter/material.dart`
+  in favor of `package:material_ui/material_ui.dart`; migrate the bridge and demo
+  and then widen the CI pin.
 - **Web/DWDS**: connect to Flutter web sessions through the Dart Web Debug
   Service instead of the VM Service WebSocket.
 - **Deep-link validation on Android**: the tool exists but needs `adb` and a
