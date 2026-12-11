@@ -52,5 +52,8 @@
     "ai",
     "devtools",
     "vm-service"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }

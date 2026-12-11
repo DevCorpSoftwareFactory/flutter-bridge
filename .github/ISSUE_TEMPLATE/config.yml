@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/DevCorpSoftwareFactory/flutter-bridge/blob/master/README.md
+    about: Install, configure and tool reference.
+  - name: Security report
+    url: https://github.com/DevCorpSoftwareFactory/flutter-bridge/security/advisories/new
+    about: Report vulnerabilities privately, never in a public issue.

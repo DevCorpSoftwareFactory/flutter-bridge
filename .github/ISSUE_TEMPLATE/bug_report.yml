@@ -1,0 +1,72 @@
+name: Bug report
+description: Report a crash, wrong result or missing data.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please include real versions and the exact tool
+        call; "it does not work" cannot be reproduced.
+  - type: input
+    id: flutter
+    attributes:
+      label: Flutter / Dart version
+      description: Output of `flutter --version`
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version
+      description: Output of `node --version`
+    validations:
+      required: true
+  - type: input
+    id: packages
+    attributes:
+      label: Package versions
+      description: flutter_dev_bridge, flutter-bridge-mcp and flutter-bridge versions
+    validations:
+      required: true
+  - type: dropdown
+    id: session
+    attributes:
+      label: How was the app running?
+      options:
+        - Launched by the MCP server (session_launch)
+        - Attached to an app started with flutter run (session_attach)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Include the tool name, arguments and the app code involved.
+      placeholder: |
+        1. flutter-bridge init in ...
+        2. session_launch ...
+        3. inspect_parent_chain with id ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: Paste the tool output or error. Remove tokens and secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant entries from logs_tail, the terminal or the OpenCode log.
+    validations:
+      required: false

@@ -34,5 +34,8 @@
     "@types/node": "^22.10.0",
     "typescript": "^5.9.0",
     "vitest": "^5.1.2"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

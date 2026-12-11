@@ -1,5 +1,10 @@
 # flutter-bridge
 
+[![CI](https://github.com/DevCorpSoftwareFactory/flutter-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/DevCorpSoftwareFactory/flutter-bridge/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+[![Flutter](https://img.shields.io/badge/Flutter-3.47%2B-02569B?logo=flutter&logoColor=white)](https://flutter.dev)
+[![Node](https://img.shields.io/badge/Node-20%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org)
+
 An AI-agent bridge into live Flutter apps.
 
 flutter-bridge lets an MCP-capable agent (OpenCode, Claude Desktop, any MCP client)
