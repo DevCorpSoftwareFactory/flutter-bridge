@@ -27,8 +27,10 @@ export function registerMemoryTools(server: McpServer, manager: SessionManager):
         const session = manager.get(id);
         const vm = session.vmClient;
         const isolateId = await session.isolateId();
-        if (gc) await vm.call("getAllocationProfile", { isolateId, gc: true });
-        const res = await vm.call<Record<string, unknown>>("getAllocationProfile", { isolateId, gc: false });
+        // The VM rejects `gc: false`; the flag only exists to force a GC.
+        const params: Record<string, unknown> = { isolateId };
+        if (gc) params["gc"] = true;
+        const res = await vm.call<Record<string, unknown>>("getAllocationProfile", params);
         const members = (res["members"] as Array<Record<string, unknown>> | undefined) ?? [];
         const rows = members.map((m) => ({
           class: (m["class"] as Record<string, unknown> | undefined)?.["name"],
@@ -271,19 +273,28 @@ export function registerMemoryTools(server: McpServer, manager: SessionManager):
         const isolateId = await session.isolateId();
         await vm.listen("HeapSnapshot");
         const chunks: Buffer[] = [];
-        let idleTimer: NodeJS.Timeout | undefined;
         let settled = false;
         const done = new Promise<void>((resolve) => {
           const finish = (): void => {
             if (settled) return;
             settled = true;
-            if (idleTimer) clearTimeout(idleTimer);
             resolve();
           };
-          const onBinary = (chunk: Buffer): void => {
-            chunks.push(chunk);
-            if (idleTimer) clearTimeout(idleTimer);
-            idleTimer = setTimeout(finish, 1500);
+          // HeapSnapshot frames are: a 512-byte header block (JSON-RPC header
+          // padded with spaces) followed by raw snapshot bytes. The header's
+          // `event.last` marks the end.
+          const onBinary = (frame: Buffer): void => {
+            if (frame.length <= 512) return;
+            const payload = frame.subarray(512);
+            if (payload.length === 0) return;
+            chunks.push(payload);
+            const headerText = frame.subarray(0, 512).toString("latin1").replace(/\0/g, "").trim();
+            try {
+              const header = JSON.parse(headerText) as { params?: { event?: { last?: boolean } } };
+              if (header.params?.event?.last === true) finish();
+            } catch {
+              // Keep collecting; the 20s timeout closes the stream.
+            }
           };
           vm.on("binary", onBinary);
           setTimeout(finish, 20000);

@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { SessionManager } from "../session/manager.js";
 import type { Config } from "../config.js";
 import { asBridgeError, errorMessage } from "../util/errors.js";
+import { ResourceStore } from "../resources/store.js";
 import { errorResult, jsonResult, textResult } from "./result.js";
 
 const sessionId = z.string().optional().describe("Target session id (defaults to the most recently active session)");
@@ -106,11 +107,30 @@ export function registerDartIoTools(server: McpServer, manager: SessionManager):
     },
     async ({ sessionId: id }) => {
       try {
-        const [files, processes] = await Promise.all([
-          callIo(id, "getOpenFiles"),
-          callIo(id, "getSpawnedProcesses"),
-        ]);
-        return jsonResult({ files, processes }, "Open resources");
+        const results = await Promise.all(
+          ["getOpenFiles", "getSpawnedProcesses"].map(async (method) => {
+            try {
+              return { method, available: true, data: await callIo(id, method) };
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              const unsupported = /Unknown method/i.test(message);
+              return {
+                method,
+                available: false,
+                error: unsupported ? "this Dart SDK does not expose the extension" : message,
+              };
+            }
+          }),
+        );
+        const available = results.filter((r) => r.available);
+        if (available.length === 0) {
+          return errorResult(
+            "UNSUPPORTED",
+            "this Dart SDK does not expose getOpenFiles/getSpawnedProcesses extensions",
+            { probes: results },
+          );
+        }
+        return jsonResult({ files: results[0], processes: results[1] }, "Open resources");
       } catch (err) {
         const e = asBridgeError(err);
         return errorResult(e.code, e.message);
@@ -260,7 +280,7 @@ export function registerToolchainTools(
     {
       title: "Build with size analysis",
       description:
-        "Runs `flutter build <target> --analyze-size --debug` and saves the raw analyzer output as a text resource. The output is not parsed: there is no app-size data model, so read the saved file for per-symbol sizes.",
+        "Runs `flutter build <target> --analyze-size` (the flag is rejected on debug builds) and saves the raw analyzer output as a text resource. The output is not parsed: read the saved file for per-symbol sizes.",
       inputSchema: {
         target: z.enum(["apk", "appbundle", "ios", "macos", "linux", "windows", "web"]).optional(),
         sessionId,
@@ -270,11 +290,14 @@ export function registerToolchainTools(
       try {
         const session = sessionId ? manager.get(sessionId) : undefined;
         const { code, output } = await runFlutter(
-          ["build", target ?? "windows", "--analyze-size", "--debug"],
+          ["build", target ?? "windows", "--analyze-size", "--release"],
           240000,
           session?.appDir,
         );
-        const saved = (session ?? manager.get()).resources.save(`app-size-${target ?? "windows"}.txt`, output);
+        // No session is required for an offline build: fall back to the
+        // configured global resource directory.
+        const resources = session?.resources ?? new ResourceStore(config.resourceDir);
+        const saved = resources.save(`app-size-${target ?? "windows"}.txt`, output);
         return textResult(
           code === 0 ? `Size analysis saved: ${saved.path}` : `build exited with ${code}; output saved: ${saved.path}`,
           output.slice(-4000),

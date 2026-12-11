@@ -30,7 +30,7 @@ Agent ──MCP/stdio──► flutter-bridge-mcp ──WebSocket JSON-RPC──
 
 - Architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - Bridge wire protocol: [`docs/BRIDGE_PROTOCOL.md`](docs/BRIDGE_PROTOCOL.md)
-- Full tool reference (111 tools): [`docs/TOOLS.md`](docs/TOOLS.md)
+- Full tool reference (113 tools): [`docs/TOOLS.md`](docs/TOOLS.md)
 
 ## Quick start
 
@@ -114,6 +114,21 @@ still works locally; the token is defense in depth on shared machines.
 > Launch the app, dump the widget tree, tap "Add to cart", read `cart.items`,
 > take a screenshot and run the `checkout` flow.
 
+## Large results are paginated, never truncated
+
+A single MCP message must stay well below the transport limit. When a result is
+large (diagnostics trees, allocation traces, source reports, heap dumps), the
+server stores the complete payload and returns it in ordered pages:
+
+```json
+{ "paged": true, "payloadId": "pl_3", "page": 1, "totalPages": 4,
+  "chunk": "…", "nextPage": 2, "complete": false }
+```
+
+Fetch the remaining pages with `payload_page` and concatenate the `chunk`
+fields in order to rebuild the exact JSON. `payload_drop` frees the payload once
+consumed (pages expire after 10 minutes). No data is ever cut.
+
 ## Tool families
 
 | Family | Tools |
@@ -130,7 +145,7 @@ still works locally; the token is defense in depth on shared machines.
 | `io_*` | `dart:io` HTTP profile, sockets, open files/processes (no bridge needed) |
 | `toolchain_*` | doctor, pub get, analyze, raw size analysis, integration tests, deep-link validation |
 
-`docs/TOOLS.md` is the generated source of truth: **111 tools across 17 families**.
+`docs/TOOLS.md` is the generated source of truth: **113 tools across 18 families**.
 Tools that operate on a session accept an optional `sessionId` (default: the most
 recently active session); the four global tools (`session_devices`,
 `session_launch`, `session_attach`, `session_list`) do not.
@@ -193,15 +208,15 @@ The project has a **no-silent-catch** policy, and tests enforce it:
 cd packages/mcp-server
 npm ci
 npm run typecheck        # tsc --noEmit, strict
-npm test                 # 134 tests in 19 files
+npm test                 # 139 tests in 20 files
 npm run test:coverage    # v8; measured 60.38% statements / 61.88% lines
-npm run docs:tools       # regenerate docs/TOOLS.md from the live server (111 tools)
+npm run docs:tools       # regenerate docs/TOOLS.md from the live server (113 tools)
 npm run e2e              # manual end-to-end against examples/demo_app (Windows desktop)
 
 # Dart bridge
 cd packages/bridge
 flutter analyze
-flutter test             # 87 tests in 11 files
+flutter test             # 89 tests in 12 files
 
 # demo app
 cd examples/demo_app

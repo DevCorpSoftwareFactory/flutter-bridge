@@ -63,6 +63,27 @@ void main() {
     expect(controller.selection.baseOffset, 'hola mundo'.length);
   });
 
+  testWidgets('enterText triggers onChanged and onSubmitted like a user', (tester) async {
+    final controller = TextEditingController();
+    addTearDown(controller.dispose);
+    var changed = '';
+    var submitted = 0;
+    await tester.pumpWidget(app(TextField(
+      key: const ValueKey('field'),
+      controller: controller,
+      onChanged: (value) => changed = value,
+      onSubmitted: (_) => submitted++,
+    )));
+    final driver = UiDriver();
+    await tester.runAsync(
+      () => driver.enterText(target: UiTarget(by: 'key', value: 'field'), text: 'typed', submit: true),
+    );
+    await tester.pump();
+    expect(controller.text, 'typed');
+    expect(changed, 'typed');
+    expect(submitted, 1);
+  });
+
   testWidgets('offset targets resolve to a position', (tester) async {
     await tester.pumpWidget(app(const SizedBox(width: 100, height: 100)));
     final driver = UiDriver();

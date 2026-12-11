@@ -123,7 +123,13 @@ Conventions:
 
 ## 5. Capability inventory and MCP tool surface
 
-The server registers **111 tools across 17 families**. This section mirrors `docs/TOOLS.md` (generated with `npm run docs:tools`); the names are the source of truth. Every tool returns structured JSON plus a human-readable summary; image-producing tools return MCP image content.
+The server registers **113 tools across 18 families**. This section mirrors `docs/TOOLS.md` (generated with `npm run docs:tools`); the names are the source of truth. Every tool returns structured JSON plus a human-readable summary; image-producing tools return MCP image content.
+
+Results larger than the inline limit are stored whole and returned in ordered
+pages (`payload.page`, `payload.totalPages`, `payload.chunk`); `payload_page`
+fetches the remaining pages and `payload_drop` frees the payload. Nothing is
+truncated.
+
 
 `sessionId` is accepted by every tool that operates on a session (omitted from the tables). The four global tools that do not accept it are `session_devices`, `session_launch`, `session_attach` and `session_list`.
 
@@ -537,8 +543,8 @@ Measured on 2026-12-10 with `npx vitest run` and `npm run test:coverage` (server
 
 | Suite | Where | Count | Notes |
 |---|---|---|---|
-| MCP server unit tests | `packages/mcp-server/test` | 134 tests in 19 files | fake VM Service (WebSocket), fake `flutter` executable (machine protocol), in-memory MCP client, fake bridge app |
-| Dart bridge tests | `packages/bridge/test` | 87 tests in 11 files | payload codec, registrar/auth, object store, state registry, log ring buffer, flow engine, UI driver, screen capture, net |
+| MCP server unit tests | `packages/mcp-server/test` | 139 tests in 20 files | fake VM Service (WebSocket), fake `flutter` executable (machine protocol), in-memory MCP client, fake bridge app |
+| Dart bridge tests | `packages/bridge/test` | 89 tests in 12 files | payload codec, registrar/auth, object store, state registry, log ring buffer, flow engine, UI driver, screen capture, net |
 | Demo app tests | `examples/demo_app/test` | widget/smoke flow tests | run with `flutter test` |
 | End-to-end | `packages/mcp-server/scripts/e2e.ts` | manual | launches `examples/demo_app` on Windows desktop and drives the bridge |
 
@@ -560,7 +566,7 @@ Delivered:
 4. **Bridge core**: package, handshake, push events, app logs, app info, state read, screenshots, optional auth token.
 5. **Interaction**: `ui_*` pointer injection, state write, actions.
 6. **Flows & harness**: flow engine, params/groups, `WidgetTesterHarness`, timeline tags, per-step artifacts.
-7. **Toolchain & polish**: size analysis (raw output), integration-test runner, deep-link validation, docs generation, demo app flow, 111-tool surface.
+7. **Toolchain & polish**: size analysis (raw output), integration-test runner, deep-link validation, docs generation, demo app flow, 113-tool surface.
 8. **Hardening**: auth token, launch options, per-session `sessionId` coverage, silent-catch removal, CI and coverage.
 
 Not built: the optional DevTools extension panel (phase 8 in the original plan). DevTools remains the human UI via `session_devtools_uri`.
@@ -581,14 +587,14 @@ Verified during implementation against Flutter 3.47.4 / Dart 3.13.3 (stable, Win
 3. **`flutter run --machine` events on Windows desktop**: `daemon.connected`, `app.start`, `app.progress`, `app.started`, `app.debugPort` (the VM service arrives as `wsUri`; `baseUri` is the app's asset directory), `app.devTools`, `app.dtd`, `app.stop`.
 4. **VM Service RPC signatures** used by the tools: `streamListen`/`streamCancel` take `streamId`; `getInstances` takes `objectId`; `getCpuSamples` takes a time window; `getSourceReport` takes a single `scriptId`; heap snapshots are streamed as binary frames on the `HeapSnapshot` stream.
 5. **End-to-end** (`npm run e2e`, 2026-12-10): launch, handshake, app info, widget tree, properties, node screenshot, framework dump, action, tap by text, state read, viewport screenshot, 7-step YAML flow, frame stats, hot reload and logs all pass against `examples/demo_app`.
-6. **Tool inventory**: 111 tools across 17 families, matching `docs/TOOLS.md`; `npm run docs:tools` regenerates it from the live server.
+6. **Tool inventory**: 113 tools across 18 families, matching `docs/TOOLS.md`; `npm run docs:tools` regenerates it from the live server.
 7. **Auth token**: the server includes the token in every payload; the app rejects missing/wrong tokens for `core.ping` and normal ops with `UNAUTHORIZED`; the token is registered as a literal redaction secret.
 8. **Launch options**: `--profile`, `--flavor`, `-t` and `--dart-define` are passed to the fake and real `flutter run`; sessions expose mode/flavor/target/dartDefines in `session_status`.
 
 Verified by the test suites:
 
-- `packages/mcp-server`: 134 tests / 19 files, coverage 60.38 % statements / 61.88 % lines.
-- `packages/bridge`: 87 tests / 11 files; `flutter analyze` clean.
+- `packages/mcp-server`: 139 tests / 20 files, coverage 59.97 % statements / 61.39 % lines.
+- `packages/bridge`: 89 tests / 12 files; `flutter analyze` clean.
 - `examples/demo_app`: `flutter analyze` clean; `flutter test` passes.
 
 Not exercised yet (honest limitations):

@@ -39,12 +39,10 @@ export function registerSessionTools(server: McpServer, manager: SessionManager,
     },
     async () => {
       try {
-        // The machine protocol is only available while a flutter run process
-        // is alive; otherwise discover devices with a one-shot flutter call.
-        const tool = manager.list().find((session) => session.flutterTool?.running)?.flutterTool;
-        const devices = tool?.running
-          ? await tool.listDevices()
-          : await listFlutterDevices({ flutterBin: config.flutterBin, appDir: config.appDir });
+        // The running `flutter run --machine` protocol does not implement
+        // device discovery (the VM tool answers "command not understood"), so
+        // always use the one-shot `flutter devices --machine` command.
+        const devices = await listFlutterDevices({ flutterBin: config.flutterBin, appDir: config.appDir });
         return jsonResult(devices, `${devices.length} device(s) available`);
       } catch (err) {
         const e = asBridgeError(err);

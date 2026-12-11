@@ -99,16 +99,17 @@ describe("inspector tools", () => {
     expect(textOf(result)).not.toContain("welcome");
   });
 
-  it("inspect_children defaults to plain children", async () => {
+  it("inspect_children defaults to summary children", async () => {
     const result = (await client.callTool({
       name: "inspect_children",
       arguments: { id: "node-1" },
     })) as ToolText;
     expect(result.isError).toBeFalsy();
-    expect(textOf(result)).toContain("child of node-1");
-    const call = fake.calls.find((c) => c.method === "ext.flutter.inspector.getChildren");
+    expect(textOf(result)).toContain("summary of node-1");
+    const call = fake.calls.find((c) => c.method === "ext.flutter.inspector.getChildrenSummaryTree");
     expect(call?.params).toMatchObject({ isolateId: "isolates/1", arg: "node-1" });
     expect(fake.calls.some((c) => c.method === "ext.flutter.inspector.getChildrenDetailsSubtree")).toBe(false);
+    expect(fake.calls.some((c) => c.method === "ext.flutter.inspector.getChildren")).toBe(false);
   });
 
   it("inspect_children uses the summary variant when summary is set", async () => {
@@ -118,7 +119,9 @@ describe("inspector tools", () => {
     })) as ToolText;
     expect(result.isError).toBeFalsy();
     expect(textOf(result)).toContain("summary of node-2");
-    const call = fake.calls.find((c) => c.method === "ext.flutter.inspector.getChildrenSummaryTree");
+    const call = fake.calls
+      .filter((c) => c.method === "ext.flutter.inspector.getChildrenSummaryTree")
+      .find((c) => c.params["arg"] === "node-2");
     expect(call?.params).toMatchObject({ arg: "node-2" });
   });
 

@@ -41,7 +41,7 @@ describe("session VM service URI", () => {
     const status = await session.status();
     expect(status.vmServiceUri).toBe(expectedHttp);
     expect(status.wsServiceUri).toBe(wsUri);
-    expect(status.devtoolsUri).toBe(`https://devtools.flutter.dev/?uri=${encodeURIComponent(expectedHttp)}`);
+    expect(status.devtoolsUri).toBe(`${expectedHttp}devtools/?uri=${encodeURIComponent(wsUri)}`);
   });
 
   it("derives the HTTP URI from a ws:// input passed to httpServiceUri", () => {

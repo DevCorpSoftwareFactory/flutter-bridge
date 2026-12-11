@@ -423,6 +423,7 @@ export function registerDebugTools(server: McpServer, manager: SessionManager, c
         const session = manager.get(id);
         const target = isolateId ?? (await session.isolateId());
         const res = await session.vmClient.call("kill", { isolateId: target });
+        session.bridge.invalidate();
         return jsonResult(res, `Isolate ${target} killed`);
       } catch (err) {
         const e = asBridgeError(err);

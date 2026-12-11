@@ -124,7 +124,10 @@ export function registerVmTools(server: McpServer, manager: SessionManager, conf
     async ({ name, value, sessionId: id }) => {
       try {
         const session = manager.get(id);
-        const res = await session.vmClient.call("setFlag", { name, value });
+        const res = await session.vmClient.call<Record<string, unknown>>("setFlag", { name, value });
+        if (res["type"] === "Error") {
+          return errorResult("UNSUPPORTED", `the VM refused to set '${name}': ${String(res["message"] ?? "unknown reason")}`);
+        }
         return textResult(`Flag ${name} set to ${value}`, res);
       } catch (err) {
         const e = asBridgeError(err);

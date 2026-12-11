@@ -2,13 +2,13 @@
 
 Generated from the running server (`npm run docs:tools`); do not edit by hand.
 
-**111 tools** across 17 families.
+**113 tools** across 18 families.
 
 Tools that operate on a session accept an optional `sessionId` argument that targets a
 specific session (defaults to the most recently active one), so it is omitted from
 each table below.
 
-The 4 global tools do not accept `sessionId`: `session_attach`, `session_devices`, `session_launch`, `session_list`.
+The 6 global tools do not accept `sessionId`: `payload_drop`, `payload_page`, `session_attach`, `session_devices`, `session_launch`, `session_list`.
 
 ## Actions (bridge)
 
@@ -280,13 +280,13 @@ Enables or disables push notifications for frame timings (bridge_events of type 
 
 ### `inspect_children`
 
-Returns the direct children of one widget node in exactly one mode: plain children (default), summary children (user code only) or details children. Use inspect_widget_tree to get node ids.
+Returns the direct children of one widget node: summary children (user code only, default) or details children. Use inspect_widget_tree to get node ids.
 
 | Parameter | Type | Description |
 |---|---|---|
 | `id` | string | Widget node id (the valueId field of a node from inspect_widget_tree) |
-| `summary` | boolean | Return the summary tree (user code only) instead of the plain children |
-| `details` | boolean | Return the details subtree children instead of the plain children |
+| `summary` | boolean | Return the summary tree (default) |
+| `details` | boolean | Return the details subtree instead of the summary |
 
 ### `inspect_creation_tracked`
 
@@ -331,11 +331,12 @@ Returns the Layout Explorer data for a flex node (Row/Column): children, flex fa
 
 ### `inspect_parent_chain`
 
-Returns the ancestors of a widget node (from the node up to the root).
+Returns the ancestors of a widget node (from the node up to the root). Each ancestor is returned without its children by default, which is what a chain means; pass includeChildren to get every subtree too (very large).
 
 | Parameter | Type | Description |
 |---|---|---|
 | `id` | string | Widget node id (the valueId field of a node from inspect_widget_tree) |
+| `includeChildren` | boolean | Include each ancestor's full subtree (can be very large) |
 
 ### `inspect_properties`
 
@@ -371,9 +372,11 @@ Programmatically selects a widget in the inspector (as if clicked in DevTools) s
 
 ### `inspect_selected`
 
-Returns the currently selected widget (summary and full variants).
+Returns the currently selected widget (summary and full variants). The full variant omits children by default; pass includeChildren to include the subtree.
 
-_No parameters._
+| Parameter | Type | Description |
+|---|---|---|
+| `includeChildren` | boolean | Include the selected node's full subtree (can be very large) |
 
 ### `inspect_set_layout`
 
@@ -593,6 +596,25 @@ Frees `$ref` object ids the app retained for earlier tool results (optionally sc
 | `ids` | array<string> | Object ids such as 'obj_12' |
 | `group` | string | Object group the ids belong to |
 
+## payload
+
+### `payload_drop`
+
+Frees a stored payload once every page has been consumed.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `payloadId` | string | payloadId returned by a paged result |
+
+### `payload_page`
+
+Returns one page of a result that was too large to inline. Concatenate the chunk fields in page order to rebuild the exact JSON. Pages expire after 10 minutes.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `payloadId` | string | payloadId returned by a paged result |
+| `page` | integer | 1-based page number |
+
 ## Performance and timeline
 
 ### `perf_capture_timeline`
@@ -767,7 +789,7 @@ Runs `flutter analyze` and returns the diagnostics.
 
 ### `toolchain_build_size`
 
-Runs `flutter build <target> --analyze-size --debug` and saves the raw analyzer output as a text resource. The output is not parsed: there is no app-size data model, so read the saved file for per-symbol sizes.
+Runs `flutter build <target> --analyze-size` (the flag is rejected on debug builds) and saves the raw analyzer output as a text resource. The output is not parsed: read the saved file for per-symbol sizes.
 
 | Parameter | Type | Description |
 |---|---|---|

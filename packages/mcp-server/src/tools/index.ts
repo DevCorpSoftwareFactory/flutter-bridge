@@ -10,6 +10,7 @@ import { registerBridgeTools } from "./bridge.js";
 import { registerPerfTools } from "./perf.js";
 import { registerMemoryTools } from "./memory.js";
 import { registerDartIoTools, registerToolchainTools } from "./io.js";
+import { registerPayloadTools } from "./payloads_tools.js";
 
 export function createServer(manager: SessionManager, config: Config): McpServer {
   const server = new McpServer({ name: "flutter-bridge", version: "0.1.0" });
@@ -23,5 +24,6 @@ export function createServer(manager: SessionManager, config: Config): McpServer
   registerMemoryTools(server, manager);
   registerDartIoTools(server, manager);
   registerToolchainTools(server, manager, config);
+  registerPayloadTools(server);
   return server;
 }

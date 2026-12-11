@@ -49,17 +49,39 @@ export function registerPerfTools(server: McpServer, manager: SessionManager): v
       try {
         const session = manager.get(id);
         const vm = session.vmClient;
-        const usePerfetto = perfetto ?? true;
-        const res = await vm.call<Record<string, unknown>>(usePerfetto ? "getPerfettoVMTimeline" : "getVMTimeline", {
-          ...(sinceMicros !== undefined ? { timeOriginMicros: sinceMicros } : {}),
-        });
-        const timeline = String(res["timeline"] ?? "");
-        if (!timeline) return errorResult("INTERNAL", "the VM returned an empty timeline");
-        const saved = session.resources.save(usePerfetto ? "timeline.perfetto-trace" : "timeline.json", timeline);
-        const eventCount = usePerfetto ? timeline.length : (JSON.parse(timeline).traceEvents as unknown[] | undefined)?.length ?? 0;
+        const window = sinceMicros !== undefined ? { timeOriginMicros: sinceMicros } : {};
+
+        if (perfetto ?? true) {
+          const res = await vm.call<Record<string, unknown>>("getPerfettoVMTimeline", window);
+          const trace = String(res["trace"] ?? "");
+          if (trace) {
+            // Perfetto returns a Base64 proto, not JSON text.
+            const bytes = Buffer.from(trace, "base64");
+            if (bytes.byteLength === 0) {
+              return errorResult("INTERNAL", "the VM returned an empty Perfetto trace");
+            }
+            const saved = session.resources.save("timeline.perfetto-trace", bytes);
+            return textResult(`Timeline saved: ${saved.path} (${saved.bytes} bytes). Open it at https://ui.perfetto.dev`, {
+              path: saved.path,
+              bytes: saved.bytes,
+              format: "perfetto",
+            });
+          }
+          // Empty Perfetto buffer: fall through to the JSON timeline.
+        }
+
+        const res = await vm.call<Record<string, unknown>>("getVMTimeline", window);
+        const events = Array.isArray(res["traceEvents"]) ? (res["traceEvents"] as unknown[]) : [];
+        if (events.length === 0) {
+          return errorResult(
+            "NOT_FOUND",
+            "the VM returned an empty timeline: interact with the app first or widen the time window",
+          );
+        }
+        const saved = session.resources.save("timeline.json", JSON.stringify(res, null, 2));
         return textResult(
-          `Timeline saved: ${saved.path} (${saved.bytes} bytes${usePerfetto ? "" : `, ${eventCount} events`}). Open it at https://ui.perfetto.dev`,
-          { path: saved.path, bytes: saved.bytes },
+          `Timeline saved: ${saved.path} (${saved.bytes} bytes, ${events.length} events). Open it at https://ui.perfetto.dev`,
+          { path: saved.path, bytes: saved.bytes, format: "json", events: events.length },
         );
       } catch (err) {
         const e = asBridgeError(err);

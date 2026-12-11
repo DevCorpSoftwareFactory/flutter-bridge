@@ -2,6 +2,20 @@ import type { VmClient } from "../vm/client.js";
 import type { ObjectTracker } from "../vm/objects.js";
 import { BridgeError } from "../util/errors.js";
 
+/** Removes `children` recursively, keeping every other field intact. */
+function stripChildren(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripChildren);
+  if (typeof value === "object" && value !== null) {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (key === "children") continue;
+      out[key] = stripChildren(item);
+    }
+    return out;
+  }
+  return value;
+}
+
 export interface InspectorNode {
   description?: string;
   type?: string;
@@ -90,8 +104,11 @@ export class InspectorClient {
     return this.track(group, this.parseJsonField(res));
   }
 
-  async children(id: string, group: string, summary = false): Promise<unknown> {
-    const res = await this.call(summary ? "getChildrenSummaryTree" : "getChildren", {
+  async children(id: string, group: string, summary = true): Promise<unknown> {
+    // The plain getChildren extension expects a DiagnosticsNode id, which the
+    // serialized tree does not expose (nodes carry valueId). The summary
+    // variant accepts the same valueId and is what inspector clients use.
+    const res = await this.call(summary ? "getChildrenSummaryTree" : "getChildrenDetailsSubtree", {
       arg: id,
       objectGroup: group,
     });
@@ -103,9 +120,10 @@ export class InspectorClient {
     return this.track(group, this.parseJsonField(res));
   }
 
-  async parentChain(id: string, group: string): Promise<unknown> {
+  async parentChain(id: string, group: string, includeChildren = false): Promise<unknown> {
     const res = await this.call("getParentChain", { arg: id, objectGroup: group });
-    return this.track(group, this.parseJsonField(res));
+    const chain = this.parseJsonField(res);
+    return this.track(group, includeChildren ? chain : stripChildren(chain));
   }
 
   async properties(id: string, group: string): Promise<unknown> {
@@ -117,9 +135,10 @@ export class InspectorClient {
     return this.call("setSelectionById", { arg: id, objectGroup: group });
   }
 
-  async selectedWidget(group: string): Promise<unknown> {
+  async selectedWidget(group: string, includeChildren = false): Promise<unknown> {
     const res = await this.call("getSelectedWidget", { objectGroup: group });
-    return this.parseJsonField(res);
+    const node = this.parseJsonField(res);
+    return includeChildren ? node : stripChildren(node);
   }
 
   async selectedSummaryWidget(group: string): Promise<unknown> {

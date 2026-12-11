@@ -428,9 +428,15 @@ export class FlutterSession extends EventEmitter {
     if (this.tool?.getDevtoolsUri()) return this.tool.getDevtoolsUri();
     const uri = this.connectedUri ?? this.existingVmUri ?? this.deps.config.vmServiceUri;
     if (!uri) return undefined;
-    // The DevTools `uri` parameter expects the HTTP VM service URI; a ws://
-    // input would produce a malformed DevTools URL.
-    return `https://devtools.flutter.dev/?uri=${encodeURIComponent(httpServiceUri(uri))}`;
+    // The VM service serves DevTools itself at <http-uri>devtools/?uri=<ws-uri>.
+    // Use that when we are connected, because devtools.flutter.dev cannot
+    // reach a local session that this server did not launch.
+    const httpUri = httpServiceUri(uri);
+    const wsUri = httpUri.replace(/^http/, "ws").replace(/\/$/, "/ws");
+    if (this.vm?.isConnected()) {
+      return `${httpUri.endsWith("/") ? httpUri : `${httpUri}/`}devtools/?uri=${encodeURIComponent(wsUri)}`;
+    }
+    return `https://devtools.flutter.dev/?uri=${encodeURIComponent(httpUri)}`;
   }
 
   async status(): Promise<SessionStatus> {
@@ -445,9 +451,11 @@ export class FlutterSession extends EventEmitter {
       }
     }
     let bridge: SessionStatus["bridge"];
-    if (connected) {
+    // Only report the bridge when a main isolate is actually running; the
+    // cached handshake would otherwise survive a killed isolate or a restart.
+    if (connected && isolates.length > 0) {
       try {
-        const ping = await this.bridge.ping();
+        const ping = await this.bridge.ping(true);
         bridge = { protocol: ping.protocol, bridge: ping.bridge, capabilities: ping.capabilities };
       } catch (error) {
         this.logs.add({ level: "debug", tag: "bridge", message: `bridge ping failed: ${errorMessage(error)}` });

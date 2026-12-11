@@ -395,11 +395,20 @@ class UiDriver {
       editable = _focusedEditable();
     }
     if (editable == null) {
-      throw BridgeException(BridgeErrorCode.notFound, 'no text field matches the target (and none has focus)');
+      final resolved = target == null ? '' : ' for ${target.describe()}';
+      throw BridgeException(BridgeErrorCode.notFound, 'no text field matches$resolved (and none has focus)');
     }
+    // A programmatic update does not focus the field nor invoke onChanged;
+    // do both explicitly so the app state sees exactly what a user typed.
+    editable.widget.focusNode.requestFocus();
     editable.requestKeyboard();
     editable.updateEditingValue(TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length)));
-    if (submit) await pressKey('enter');
+    editable.widget.onChanged?.call(text);
+    if (submit) {
+      // Enter as a hardware key inserts a newline; the text input action is
+      // what finalizes the edit and calls onSubmitted.
+      editable.performAction(TextInputAction.done);
+    }
     await _settle();
   }
 

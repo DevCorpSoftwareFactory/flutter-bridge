@@ -416,8 +416,10 @@ class FlowEngine {
         );
         return null;
       case 'enter_text':
+        // Accept both { target: {...} } and flat selectors. `text` here is the
+        // content to type, so it must not be used as a text selector.
         await ui.enterTextTarget(
-          target: a['target'] == null ? null : UiTarget.fromJson(a['target']),
+          target: _optionalTarget(a),
           text: (a['text'] ?? '').toString(),
           submit: a['submit'] == true,
         );
@@ -492,6 +494,22 @@ class FlowEngine {
       }
     }
     throw BridgeException(BridgeErrorCode.badRequest, 'step needs a target selector (text, key, semantics, type…)', <String, dynamic>{'args': a});
+  }
+
+  /// Target resolver for steps where `text` is content, not a selector.
+  UiTarget? _optionalTarget(Map<String, dynamic> a) {
+    if (a['target'] != null) return UiTarget.fromJson(a['target']);
+    for (final selector in const ['key', 'semantics', 'type', 'inspectorId', 'offset']) {
+      if (a[selector] != null) {
+        return UiTarget(
+          by: selector,
+          value: a[selector].toString(),
+          index: (a['index'] as num?)?.toInt(),
+          exact: a['exact'] as bool? ?? true,
+        );
+      }
+    }
+    return null;
   }
 
   StateRegistry _requireState(String what) {

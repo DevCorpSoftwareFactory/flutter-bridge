@@ -82,7 +82,7 @@ export function registerInspectTools(server: McpServer, manager: SessionManager)
         const group = session.nextGroup("tree");
         const inspector = session.inspector;
         let tree: TreeNode;
-        if (mode === "full") tree = (await inspector.rootWidget(group)) as TreeNode;
+        if (mode === "full") tree = (await inspector.rootWidgetTree(group, { isSummaryTree: false, withPreviews: false, fullDetails: false })) as TreeNode;
         else if (mode === "previews") tree = (await inspector.rootSummaryTree(group, true)) as TreeNode;
         else tree = (await inspector.rootSummaryTree(group)) as TreeNode;
         if (maxDepth !== undefined) trimDepth(tree, maxDepth);
@@ -105,11 +105,11 @@ export function registerInspectTools(server: McpServer, manager: SessionManager)
     {
       title: "Widget children",
       description:
-        "Returns the direct children of one widget node in exactly one mode: plain children (default), summary children (user code only) or details children. Use inspect_widget_tree to get node ids.",
+        "Returns the direct children of one widget node: summary children (user code only, default) or details children. Use inspect_widget_tree to get node ids.",
       inputSchema: {
         id: z.string().min(1).describe("Widget node id (the valueId field of a node from inspect_widget_tree)"),
-        summary: z.boolean().optional().describe("Return the summary tree (user code only) instead of the plain children"),
-        details: z.boolean().optional().describe("Return the details subtree children instead of the plain children"),
+        summary: z.boolean().optional().describe("Return the summary tree (default)"),
+        details: z.boolean().optional().describe("Return the details subtree instead of the summary"),
         sessionId,
       },
     },
@@ -122,8 +122,8 @@ export function registerInspectTools(server: McpServer, manager: SessionManager)
         const group = session.nextGroup("children");
         const data = details
           ? await session.inspector.childrenDetails(id, group)
-          : await session.inspector.children(id, group, summary ?? false);
-        const mode = details ? "details" : summary ? "summary" : "plain";
+          : await session.inspector.children(id, group, true);
+        const mode = details ? "details" : "summary";
         return jsonResult(data, `Children of ${id} (${mode})`);
       } catch (err) {
         const e = asBridgeError(err);
@@ -222,14 +222,19 @@ export function registerInspectTools(server: McpServer, manager: SessionManager)
     "inspect_parent_chain",
     {
       title: "Widget parent chain",
-      description: "Returns the ancestors of a widget node (from the node up to the root).",
-      inputSchema: { id: z.string().describe("Widget node id (the valueId field of a node from inspect_widget_tree)"), sessionId },
+      description:
+        "Returns the ancestors of a widget node (from the node up to the root). Each ancestor is returned without its children by default, which is what a chain means; pass includeChildren to get every subtree too (very large).",
+      inputSchema: {
+        id: z.string().describe("Widget node id (the valueId field of a node from inspect_widget_tree)"),
+        includeChildren: z.boolean().optional().describe("Include each ancestor's full subtree (can be very large)"),
+        sessionId,
+      },
     },
-    async ({ id, sessionId: sid }) => {
+    async ({ id, includeChildren, sessionId: sid }) => {
       try {
         const session = manager.get(sid);
         const group = session.nextGroup("parents");
-        const chain = await session.inspector.parentChain(id, group);
+        const chain = await session.inspector.parentChain(id, group, includeChildren ?? false);
         return jsonResult(chain, `Parent chain of ${id}`);
       } catch (err) {
         const e = asBridgeError(err);
@@ -262,15 +267,19 @@ export function registerInspectTools(server: McpServer, manager: SessionManager)
     "inspect_selected",
     {
       title: "Selected widget",
-      description: "Returns the currently selected widget (summary and full variants).",
-      inputSchema: { sessionId },
+      description:
+        "Returns the currently selected widget (summary and full variants). The full variant omits children by default; pass includeChildren to include the subtree.",
+      inputSchema: {
+        includeChildren: z.boolean().optional().describe("Include the selected node's full subtree (can be very large)"),
+        sessionId,
+      },
     },
-    async ({ sessionId: sid }) => {
+    async ({ includeChildren, sessionId: sid }) => {
       try {
         const session = manager.get(sid);
         const group = session.nextGroup("selected");
         const summary = await session.inspector.selectedSummaryWidget(group);
-        const full = await session.inspector.selectedWidget(group);
+        const full = await session.inspector.selectedWidget(group, includeChildren ?? false);
         return jsonResult({ summary, full }, "Selected widget");
       } catch (err) {
         const e = asBridgeError(err);
