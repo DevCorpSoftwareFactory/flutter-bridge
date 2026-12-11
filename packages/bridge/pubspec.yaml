@@ -3,7 +3,15 @@ description: >-
   In-app bridge that exposes Flutter app state, actions, UI interaction and
   reproducible flows to AI agents over Dart VM service extensions.
 version: 0.1.0
-repository: https://example.invalid/flutter-bridge
+homepage: https://github.com/DevCorpSoftwareFactory/flutter-bridge
+repository: https://github.com/DevCorpSoftwareFactory/flutter-bridge
+issue_tracker: https://github.com/DevCorpSoftwareFactory/flutter-bridge/issues
+topics:
+  - flutter
+  - debugging
+  - mcp
+  - ai
+  - devtools
 
 environment:
   sdk: ^3.13.0

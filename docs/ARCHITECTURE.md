@@ -67,12 +67,16 @@ The project is deliberately **not** a reimplementation of DevTools. DevTools is 
 └──────────────────────────────────────────────┘
 ```
 
-Two deployable artifacts:
+Two runtime artifacts:
 
 | Artifact | Language | Lives | Purpose |
 |---|---|---|---|
 | `flutter_dev_bridge` | Dart package | inside the app (dev_dependency) | expose app-level state, actions, UI interaction, flows; push events |
 | `flutter-bridge-mcp` | TypeScript (Node ≥ 20) | outside, registered as MCP server | session control, VM/Inspector clients, tool surface, flow runner |
+
+The installer CLI (`packages/cli`) is distribution glue: it detects the app,
+adds the dependency, generates `lib/dev_bridge.dart`, patches `main()` and
+registers the MCP server in OpenCode. It is not a runtime component.
 
 ## 4. Communication layers
 
@@ -518,6 +522,10 @@ flutter-bridge/
 │   │   │   └── src/{core,objects,events,logs,state,actions,ui,flows,harness,net,screen,frames}/
 │   │   ├── test/
 │   │   └── pubspec.yaml
+│   ├── cli/                       # TypeScript: flutter-bridge installer
+│   │   ├── src/{index,init,doctor,project,patch,opencode,util}.ts
+│   │   ├── test/
+│   │   └── package.json
 │   └── mcp-server/                # TypeScript: flutter-bridge-mcp
 │       ├── src/{session,vm,inspector,bridge,flows,logs,resources,security,tools,util}/
 │       ├── scripts/               # gen-tools-doc.ts, e2e.ts

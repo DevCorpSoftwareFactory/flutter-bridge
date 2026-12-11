@@ -1,0 +1,38 @@
+{
+  "name": "flutter-bridge",
+  "version": "0.1.0",
+  "description": "Installer for flutter-bridge: configures a Flutter project and OpenCode to expose the app through the flutter-bridge MCP server",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "flutter-bridge": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DevCorpSoftwareFactory/flutter-bridge.git",
+    "directory": "packages/cli"
+  },
+  "keywords": [
+    "flutter",
+    "mcp",
+    "ai",
+    "devtools",
+    "opencode"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  }
+}

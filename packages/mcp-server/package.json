@@ -36,5 +36,21 @@
     "typescript": "^5.7.0",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DevCorpSoftwareFactory/flutter-bridge.git",
+    "directory": "packages/mcp-server"
+  },
+  "homepage": "https://github.com/DevCorpSoftwareFactory/flutter-bridge",
+  "bugs": {
+    "url": "https://github.com/DevCorpSoftwareFactory/flutter-bridge/issues"
+  },
+  "keywords": [
+    "flutter",
+    "mcp",
+    "ai",
+    "devtools",
+    "vm-service"
+  ]
 }

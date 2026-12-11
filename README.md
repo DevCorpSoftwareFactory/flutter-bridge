@@ -34,7 +34,23 @@ Agent ──MCP/stdio──► flutter-bridge-mcp ──WebSocket JSON-RPC──
 
 ## Quick start
 
-### 1. Add the bridge to your app
+### One command (recommended)
+
+```sh
+cd your_flutter_app
+npx flutter-bridge init
+```
+
+The installer detects the Flutter project, adds `flutter_dev_bridge` (local path
+in this monorepo, git otherwise), creates `lib/dev_bridge.dart`, calls
+`initDevBridge()` from `main()`, runs `flutter pub get`, and registers the MCP
+server in OpenCode. It is idempotent and backs up every file it edits. Verify
+with `flutter-bridge doctor`, or preview with `init --dry-run`. Full options:
+[`INSTALL.md`](INSTALL.md).
+
+### Manual setup
+
+#### 1. Add the bridge to your app
 
 ```yaml
 # pubspec.yaml
@@ -73,7 +89,7 @@ Future<void> main() async {
 `FlutterBridge.init` is a no-op in release builds: nothing is registered, nothing
 is exposed. See [`examples/demo_app`](examples/demo_app) for a complete app.
 
-### 2. Build the MCP server
+#### 2. Build the MCP server
 
 ```sh
 cd packages/mcp-server
@@ -81,7 +97,7 @@ npm install
 npm run build
 ```
 
-### 3. Register it in OpenCode
+#### 3. Register it in OpenCode
 
 ```jsonc
 // ~/.config/opencode/opencode.jsonc
@@ -109,7 +125,7 @@ If you set `BRIDGE_AUTH_TOKEN`, the app must use the same value:
 `FlutterBridgeConfig(authToken: 'optional-shared-secret')`. Without it the bridge
 still works locally; the token is defense in depth on shared machines.
 
-### 4. Ask the agent
+#### 4. Ask the agent
 
 > Launch the app, dump the widget tree, tap "Add to cart", read `cart.items`,
 > take a screenshot and run the `checkout` flow.
@@ -209,9 +225,15 @@ cd packages/mcp-server
 npm ci
 npm run typecheck        # tsc --noEmit, strict
 npm test                 # 139 tests in 20 files
-npm run test:coverage    # v8; measured 60.38% statements / 61.88% lines
+npm run test:coverage    # v8; measured 59.97% statements / 61.39% lines
 npm run docs:tools       # regenerate docs/TOOLS.md from the live server (113 tools)
 npm run e2e              # manual end-to-end against examples/demo_app (Windows desktop)
+
+# Installer CLI
+cd packages/cli
+npm ci
+npm run build
+npm test                 # 21 tests
 
 # Dart bridge
 cd packages/bridge
@@ -224,10 +246,11 @@ flutter analyze
 flutter test             # 1 widget test
 ```
 
-CI (`.github/workflows/ci.yml`) runs three Ubuntu jobs: MCP server
-(`npm ci`, `typecheck`, `npm test`), Dart bridge (`flutter analyze`,
-`flutter test`) and the demo app. The end-to-end script is **manual**: it needs a
-real Flutter Windows desktop build and is not part of CI.
+CI (`.github/workflows/ci.yml`) runs four Ubuntu jobs: MCP server
+(`npm ci`, `typecheck`, `npm test`), installer CLI (`npm ci`, `typecheck`,
+`build`, `test`), Dart bridge (`flutter analyze`, `flutter test`) and the demo
+app. The end-to-end script is **manual**: it needs a real Flutter Windows
+desktop build and is not part of CI.
 
 ## Repository layout
 
@@ -235,11 +258,13 @@ real Flutter Windows desktop build and is not part of CI.
 flutter-bridge/
 ├── packages/
 │   ├── bridge/          # Dart: flutter_dev_bridge
+│   ├── cli/             # TypeScript: flutter-bridge installer
 │   └── mcp-server/      # TypeScript: flutter-bridge-mcp
 │       └── scripts/     # gen-tools-doc.ts, e2e.ts
 ├── examples/demo_app/   # runnable demo with a YAML flow
 ├── docs/                # architecture, protocol, tool reference
 ├── .github/workflows/ci.yml
+├── INSTALL.md
 └── opencode.json.example
 ```
 
